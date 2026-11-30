@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { createServer } from "node:http";
@@ -10,17 +10,29 @@ import { parse as parseYaml } from "yaml";
 export const bearer = (options) => new Headers(options.headers).get("authorization")?.replace(/^(token|bearer) /i, "");
 const githubItem = (kind, number, extra) => ({ id: number, node_id: `${kind === "pr" ? "PR" : "ISSUE"}_${number}`, number, state: "open", html_url: `https://github.com/fixture/project/${kind === "pr" ? "pull" : "issues"}/${number}`, updated_at: "2026-10-19T00:00:00Z", labels: [], user: { login: "human" }, ...extra });
 
-function schemaTemplate(repository) {
-  const kit = resolve(repository, "node_modules/drizzle-kit");
-  const key = createHash("sha256").update(readFileSync(resolve(repository, "src/schema.ts"))).update(JSON.parse(readFileSync(resolve(kit, "package.json"), "utf8")).version).digest("hex").slice(0, 16);
-  const template = resolve(tmpdir(), `scrat-schema-${key}.sqlite`);
-  if (existsSync(template)) return template;
-  const work = mkdtempSync(resolve(tmpdir(), "scrat-schema-build-"));
-  try {
-    execFileSync(process.execPath, [resolve(kit, "bin.cjs"), "push", "--dialect=sqlite", "--schema=" + resolve(repository, "src/schema.ts"), "--url=./template.sqlite"], { cwd: work, stdio: ["ignore", "pipe", "pipe"] });
-    renameSync(resolve(work, "template.sqlite"), template);
-  } finally { rmSync(work, { recursive: true, force: true }); }
-  return template;
+const fixtureKey = () => generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
+const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const commit = (cwd, message) => git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", message);
+
+function seedRepositories(root, customize) {
+  const seed = resolve(root, "seed"), remote = resolve(root, "remote.git");
+  git(root, "init", "--bare", remote);
+  git(root, "init", "-b", "main", seed);
+  mkdirSync(resolve(seed, "src")); writeFileSync(resolve(seed, "src/app.ts"), "export const value = 1;\n");
+  customize?.();
+  git(seed, "add", "."); commit(seed, "Initial source");
+  git(seed, "push", remote, "main");
+  git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
+}
+
+export function prepareFixtures(directory) {
+  seedRepositories(directory);
+  writeFileSync(resolve(directory, "test-key.pem"), fixtureKey(), { mode: 0o600 });
+  buildSchema(fileURLToPath(new URL("..", import.meta.url)), directory, "template.sqlite");
+}
+
+function buildSchema(repository, directory, name) {
+  execFileSync(process.execPath, [resolve(repository, "node_modules/drizzle-kit/bin.cjs"), "push", "--dialect=sqlite", "--schema=" + resolve(repository, "src/schema.ts"), "--url=./" + name], { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
 }
 
 export async function fixture(scenario, spec) {
@@ -31,26 +43,21 @@ export async function fixture(scenario, spec) {
   }
   symlinkSync(resolve(repository, "node_modules"), resolve(root, "app/node_modules"));
   process.chdir(root);
-  const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const pulled = new Map(), frozen = new Set(), forced = new Map();
   const headOf = (ref) => {
     try { return readFileSync(resolve("remote.git/refs/heads", ref), "utf8").trim(); } catch {}
     try { const packed = readFileSync(resolve("remote.git/packed-refs"), "utf8").split("\n").find((line) => line.endsWith(" refs/heads/" + ref)); if (packed) return packed.split(" ")[0]; } catch {}
     return git(resolve("remote.git"), "rev-parse", ref);
   };
-  const commit = (cwd, message) => git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", message);
-  execFileSync("git", ["init", "--bare", "remote.git"], { stdio: "ignore" });
-  execFileSync("git", ["init", "-b", "main", "seed"], { stdio: "ignore" });
-  mkdirSync("seed/src"); writeFileSync("seed/src/app.ts", "export const value = 1;\n");
-  spec.seed?.();
-  git(resolve("seed"), "add", "."); commit(resolve("seed"), "Initial source");
-  git(resolve("seed"), "push", resolve("remote.git"), "main");
-  execFileSync("git", ["--git-dir=" + resolve("remote.git"), "symbolic-ref", "HEAD", "refs/heads/main"]);
+  const template = process.env.SCRAT_FIXTURE_TEMPLATE;
+  if (template && !spec.seed) {
+    for (const name of ["seed", "remote.git"]) cpSync(resolve(template, name), name, { recursive: true });
+  } else seedRepositories(root, spec.seed);
   writeFileSync("gitconfig", `[url "${resolve("remote.git")}"]\n insteadOf = https://github.com/fixture/project.git\n`);
   process.env.GIT_CONFIG_GLOBAL = resolve("gitconfig");
   const patMode = scenario === "pat_auth", pat = "ghp_" + "a1B2c3D4e".repeat(4), user = { login: "Agent-Account", status: 200 }, githubApp = { slug: "scrat-unblock" };
   if (patMode) delete process.env.GITHUB_APP_PRIVATE_KEY;
-  else process.env.GITHUB_APP_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
+  else process.env.GITHUB_APP_PRIVATE_KEY = template ? readFileSync(resolve(template, "test-key.pem"), "utf8") : fixtureKey();
   if (patMode || scenario === "isolation") process.env.GITHUB_PAT = pat;
   const scoped = ["scoped_http", "scoped_github_search", "scoped_browser", "bindings_startup"].includes(scenario);
   if (scoped) process.env.SCOUT_TOKEN = "scout-" + "k9Xq2LmPz7".repeat(3);
@@ -344,7 +351,8 @@ export async function fixture(scenario, spec) {
   writeFileSync("app/scrat.config.json", JSON.stringify(fileSettings));
   writeFileSync("app/scrat.local.json", JSON.stringify({ workflows }));
   mkdirSync("data");
-  copyFileSync(schemaTemplate(repository), "data/scrat.sqlite");
+  if (template) copyFileSync(resolve(template, "template.sqlite"), "data/scrat.sqlite");
+  else buildSchema(repository, resolve("data"), "scrat.sqlite");
   const app = async (path) => import(pathToFileURL(resolve("app/src", path)));
   const { db } = await app("db.ts"), schema = await app("schema.ts"), tasks = await app("tasks.ts"), { runNextTask } = await app("runner.ts");
   const slack = { calls: [], down: false, rateLimitOnce: false, retryAfter: "0", fail: null, reactionFail: null, rejectBlocks: false, sequence: 0 };

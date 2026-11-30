@@ -62,8 +62,11 @@ npm run workflow -- run <name> [--dry-run] [--now]  # Run a workflow manually (i
 npm run cleanup                  # Retry finished-run resource cleanup
 npm run typecheck                # Strict TypeScript and Node type-erasure compatibility
 npm run knip                     # Unused files, exports, and dependencies
-npm test                         # Integration/E2E tests, 4 scenarios at a time (SCRAT_TEST_CONCURRENCY=N to change), about 2 minutes; PostgreSQL case needs Docker
+npm test                         # All available integration scenarios; SCRAT_TEST_CONCURRENCY controls parallelism
+SCRAT_TEST_SEED=20261130 npm test # Same suite, reproducibly shuffled
 ```
+
+For a quick local check, `node --test --test-name-pattern='claims assign increasing run sequences' test/integration.test.mjs` should report **1 passed**. For full local validation, run `npm run typecheck && npm run knip && npm test`. The pre-merge suite also requires Linux bubblewrap, systemd user scopes and Docker. See the [CI timing and coverage audit](docs/ci-hillclimb.md).
 
 When the final validation fails because a command exited nonzero (including preparation commands), the failure is sent back into the same Pi session, up to `harness.corrections.validation` rounds, before the run fails. This includes a run resumed at validation after a restart and a `--validation-only` retry. Commands killed by a signal (an out-of-memory kill or a timeout), tree mutation, secret-scan and acceptance failures are not sent back and fail the run as before; use `--validation-only` for the infrastructure cases.
 

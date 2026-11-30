@@ -2,7 +2,7 @@ import { workflowOf } from "./workflow-registry.ts";
 import { runWorkflow } from "./workflow-runner.ts";
 import { isAdvisory, toWorkflowSpec, type WorkflowPipelineSpec } from "./workflows.ts";
 import { refreshChangePublication } from "./change-publication.ts";
-import { getRepositoryPath } from "./config.ts";
+import { config, getRepositoryPath } from "./config.ts";
 import { branchConflictCode, CompetingImplementation, ImplementationContextChanged, ImplementationEnded, SupersededError, WorkflowPushRejected } from "./errors.ts";
 import { removeRunDatabase } from "./databases.ts";
 import { GitHubRepository } from "./github.ts";
@@ -12,10 +12,12 @@ import { observe } from "./observation.ts";
 import { currentPrReview } from "./pr-assessment.ts";
 import { reconcilePrReview, settleObsoleteClose } from "./pr-review-publication.ts";
 import { getRun, latestCompletedRun } from "./run-history.ts";
+import { botSlug } from "./identity.ts";
+import { labelName } from "./labels.ts";
 import { publishRun } from "./publication.ts";
 import { InterruptedError } from "./results.ts";
 import { recordEvent } from "./events.ts";
-import { assertCurrentImplementation, claimTask, deferImplementation, finishRun, interruptRun, requeueImplementation, retryTransientFailure } from "./tasks.ts";
+import { assertCurrentImplementation, claimTask, contextRequeuesOf, deferImplementation, finishRun, interruptRun, requeueImplementation, retryTransientFailure } from "./tasks.ts";
 import { isManual, parseTriggerInput, type TriggerInput } from "./triggers.ts";
 import { getWorkspace, removeWorkspace, retainReplacedWorkspaces } from "./workspaces.ts";
 import { changeRun, restartStaleDeferredPublication } from "./run-change.ts";
@@ -69,8 +71,12 @@ async function checkPublicationContext({ run, task, manifest }: Ctx, observed: O
   else {
     const state = await freshness(savedEvaluation(evaluatedRun), { ...current, mainSha: currentMainSha }, "relevant-paths", true);
     const { status, publishedCommitSha, pullRequestNumber } = evaluatedRun.publication;
-    if (state.kind === "stale" && state.reason === "context" && implementation && status === "pending" && !publishedCommitSha && !pullRequestNumber) {
-      throw new ImplementationContextChanged("GitHub issue changed during implementation; queued a fresh implementation");
+    if (state.kind === "stale" && state.reason === "context" && implementation && run.stage !== "publishing" && status === "pending" && !publishedCommitSha && !pullRequestNumber) {
+      if (!isManual(task.input) && !publicationContext.item.labels.some((label) => labelName(label) === botSlug)) throw new ImplementationEnded(`${botSlug} label removed`);
+      const { maxContextRequeues } = config.harness;
+      if (!maxContextRequeues || contextRequeuesOf(task.input) < maxContextRequeues) {
+        throw new ImplementationContextChanged("GitHub issue changed during implementation; queued a fresh implementation");
+      }
     }
     if (state.kind === "stale") throw new Error(state.reason === "context"
       ? "GitHub task context changed; enqueue a fresh task instead of retrying publication"

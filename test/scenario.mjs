@@ -288,6 +288,15 @@ const configureSchedule = (config) => {
   config.workflows.error_sweep = { provider: "fixture" };
   if (scenario === "schedule_source") { sweep("slow_sweep", "30 3 * * 1", "24h", "read, grep"); config.workflows.slow_sweep = { provider: "fixture" }; }
 };
+const configurePrNote = (config) => {
+  const directory = resolve("deployment"), dir = resolve(directory, "pr_note");
+  mkdirSync(dir, { recursive: true });
+  config.workflows.directory = directory; config.workflows.trustLocalScripts = true;
+  cpSync("app/workflows/review_issue/SKILL.md", resolve(dir, "SKILL.md"));
+  writeFileSync(resolve(dir, "workflow.yaml"), readFileSync("app/workflows/review_issue/workflow.yaml", "utf8").replace("name: review_issue", "name: pr_note").replace("item: issue", "item: pr").replace("[read, comment, label]", "[read, comment]"));
+  writeFileSync(resolve(dir, "run.ts"), 'export default async function (ctx) { await ctx.review.run({ publish: ["comment"] }); }\n');
+  config.workflows.pr_note = { provider: "fixture" }; config.workflows.review_pr.enabled = false;
+};
 const configureCommitSource = (config) => {
   Object.assign(config.workflows.review_base_change, { enabled: true, config: { ...config.workflows.review_base_change.config, channel: "C0123456789" } });
 };
@@ -2216,7 +2225,7 @@ fi
     assert.ok(!existsSync(gitDir + "/index.lock"));
     assert.ok(lstatSync(gitDir + "/scrat-self-review-index-0000.lock").isSymbolicLink()); assert.equal(readFileSync(outside, "utf8"), "keep\n");
   } },
-  freshness: { title: "requirements changed during inference cannot receive an approval label", run: async () => {
+  freshness: { title: "requirements changed during inference cannot receive an approval label", configure: [(config) => { config.harness.contextRequeueDelaySeconds = 0; }], run: async () => {
     f.addIssue(1); await route(); f.reset(1, "ready");
     f.onModel = () => { f.issues.get(1).body = "New requirements"; };
     const r = await run(); assert.match(r.error.message, /context changed/); assert.equal(f.writes.length, 0);
@@ -2230,6 +2239,29 @@ fi
     const fresh = await f.runNextTask(undefined, requeued[0].id); assert.equal(fresh.error, null, JSON.stringify(fresh.error));
     assert.equal(fresh.workspaceId, stale.workspaceId); assert.equal(f.prs.length, 1);
     assert.ok(!f.issues.get(2).labels.some((label) => /failed/i.test(label.name)));
+  } },
+  context_requeue: { title: "an implementation whose issue changed mid-run is requeued after harness.contextRequeueDelaySeconds up to harness.maxContextRequeues times, and is cancelled without a requeue when its scrat label was removed", run: async () => {
+    const implementTasks = (n) => all(s.tasks).filter((t) => t.subjectId === `issue-${n}` && t.action === "implement");
+    f.addIssue(1, ["scrat"]); f.enqueue(1, "implement");
+    f.onModel = () => { f.issues.get(1).body = "Dropped requirements"; f.issues.get(1).labels = []; };
+    const unlabelled = await run(); assert.match(unlabelled.error.message, /scrat label removed/);
+    assert.equal(f.row(s.tasks, unlabelled.taskId).status, "cancelled"); assert.equal(implementTasks(1).length, 1); assert.equal(f.prs.length, 0);
+    (await f.app("config.ts")).config.harness.maxContextRequeues = 1;
+    let edits = 0;
+    f.addIssue(2, ["scrat"]); f.enqueue(2, "implement"); f.onModel = () => { f.issues.get(2).body = `Edit ${++edits}`; };
+    const first = await run(); assert.match(first.error.message, /issue changed during implementation/);
+    const [requeued] = implementTasks(2).filter((t) => t.status === "queued");
+    assert.equal(requeued.input.contextRequeues, 1); assert.ok(Date.parse(requeued.availableAt) > Date.now() + 20_000, "the requeue waits for further edits");
+    db.update(s.tasks).set({ availableAt: null }).where(eq(s.tasks.id, requeued.id)).run();
+    const capped = await f.runNextTask(undefined, requeued.id); assert.match(capped.error.message, /context changed; enqueue a fresh task/);
+    assert.equal(f.row(s.tasks, requeued.id).status, "failed"); assert.equal(implementTasks(2).filter((t) => t.status === "queued").length, 0); assert.equal(f.prs.length, 0);
+  } },
+  custom_review_decision: { title: "a custom PR review without pr_assessment that returns needs_decision fails instead of publishing as an issue review would", configure: [configurePrNote], run: async () => {
+    await implement(1); await route();
+    f.reset(201, "needs_decision"); const before = f.writes.length;
+    tasks.enqueueTask({ subjectId: all(s.items).find((i) => i.kind === "pr" && i.payload.number === 201).id, action: "pr_note", reason: "Undecided", input: { source: "github_items", kind: "manual", manual: true } });
+    const undecided = await run(); assert.match(undecided.error.message, /Agent returned needs_decision/);
+    assert.equal(undecided.result.outcome, "needs_decision"); assert.deepEqual(f.writes.slice(before).map((w) => /review failed during the \*\*validating\*\* stage/.test(w.body)), [true], "only the failure notice is posted");
   } },
   freshness_policy: { title: "one freshness policy distinguishes exact, context, irrelevant and relevant base changes", run: async () => {
     const { freshness, savedEvaluation } = await f.app("freshness.ts");
@@ -4314,7 +4346,7 @@ fi
     const broken = await push({ "assets/app.css": "body { color: navy; }\n" });
     f.script = [code, "no footer", "no footer", "no footer"];
     const agentFailed = await success();
-    assert.match(replies().at(-1), new RegExp(`^\\*Storefront\\* on ${broken.slice(0, 7)}: the visual review failed \\(Pi must end its response with SCRAT_STATUS: complete, incomplete, or needs_decision\\)\\n• Lighthouse mobile \\(2 runs\\)`));
+    assert.match(replies().at(-1), new RegExp(`^\\*Storefront\\* on ${broken.slice(0, 7)}: the visual review failed \\(Pi must end its response with SCRAT_STATUS: complete or incomplete\\)\\n• Lighthouse mobile \\(2 runs\\)`));
     assert.equal(agentFailed.result.verdict, "clean"); assert.equal(reactions().at(-1), "white_check_mark");
     assert.ok(reports().at(-1).body.includes("were kept, because the visual review did not complete"));
 

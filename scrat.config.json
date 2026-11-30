@@ -25,6 +25,8 @@
     "sandboxPreflightSeconds": 30,
     "retryJitter": 0.1,
     "crashRequeues": 3,
+    "maxContextRequeues": 3,
+    "contextRequeueDelaySeconds": 30,
     "corrections": { "incomplete": 1, "validation": 2, "format": 2 },
     "agentRetry": { "maxRetries": 3, "baseDelayMs": 2000 },
     "transientErrors": ["stream_incomplete"],

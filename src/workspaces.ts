@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { promisify } from "node:util";
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "./db.ts";
 import { recordEvent, type EventReferences } from "./events.ts";
@@ -11,7 +13,9 @@ import { runs, subjects, workspaces, type Run, type Workspace } from "./schema.t
 import { errorMessage, ifMissing, UnpublishedWorkspaceError, WorkflowPushRejected } from "./errors.ts";
 import { SecretLeakError } from "./results.ts";
 import { containsSecret } from "./secrets.ts";
-import { sandboxHome, workspaceRoot } from "./sandbox.ts";
+import { sandboxCommand, sandboxHome, workspaceRoot } from "./sandbox.ts";
+
+const executeFile = promisify(execFile);
 
 export function getWorkspace(workspaceId: string) {
   return db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).get();
@@ -37,17 +41,19 @@ export async function workspaceMatchesCommit({ path }: Workspace, commitSha: str
     && !await git(path, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
 }
 
-const staleLock = /^(?:index|scrat-self-review-index-[0-9a-f-]+)\.lock$/;
+const sweepGitLocks = `const fs = require("node:fs");
+const entry = (path) => { try { return fs.lstatSync(path); } catch (error) { if (error.code === "ENOENT") return undefined; throw error; } };
+const removed = [];
+if (entry(".git")?.isDirectory()) for (const name of fs.readdirSync(".git")) {
+  if (!/^(?:index|scrat-self-review-index-[0-9a-f-]+)\\.lock$/.test(name) || !entry(".git/" + name)?.isFile()) continue;
+  try { fs.unlinkSync(".git/" + name); removed.push(name); } catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+process.stdout.write(JSON.stringify(removed));`;
 
 export async function clearStaleGitLocks(workspacePath: string) {
-  const gitDir = resolve(workspacePath, ".git");
-  if (!(await ifMissing(lstat(gitDir), undefined))?.isDirectory()) return;
-  for (const name of await readdir(gitDir)) {
-    if (!staleLock.test(name)) continue;
-    const lock = resolve(gitDir, name);
-    if (!(await ifMissing(lstat(lock), undefined))?.isFile()) continue;
-    if (await ifMissing(unlink(lock).then(() => true), false)) logger.warn({ event: "workspace.stale_git_lock_removed", path: lock });
-  }
+  const command = sandboxCommand(workspacePath, process.execPath, ["-e", sweepGitLocks], {});
+  const { stdout } = await executeFile(command.file, command.args, { cwd: workspacePath, env: command.env });
+  for (const name of JSON.parse(stdout) as string[]) logger.warn({ event: "workspace.stale_git_lock_removed", path: resolve(workspacePath, ".git", name) });
 }
 
 export async function stageTree(path: string) {

@@ -335,6 +335,8 @@ export function finishRun(runId: string, outcome: { status: "completed" } | { st
   return finished;
 }
 
+export const contextRequeuesOf = (input: Record<string, unknown>) => typeof input.contextRequeues === "number" ? input.contextRequeues : 0;
+
 export function requeueImplementation(runId: string, error: ImplementationContextChanged) {
   const finished = db.transaction((transaction) => {
     const run = closeRun(transaction, runId, describeError(error), (run) => ({
@@ -342,8 +344,11 @@ export function requeueImplementation(runId: string, error: ImplementationContex
     }));
     const { subjectId, action, input, issueOpening, priority } = getTask(run.taskId, transaction)!;
     if (pendingTaskOf(transaction, subjectId, action)) return run;
-    const { freshOpening: _, ...fresh } = { ...input, freshOpening: undefined };
-    const task = transaction.insert(tasks).values({ subjectId, action, input: fresh, issueOpening, priority, reason: error.message }).returning().get()!;
+    if (transaction.select({ state: subjects.state }).from(subjects).where(eq(subjects.id, subjectId)).get()?.state !== "open") return run;
+    const { freshOpening: _, ...fresh } = { ...input, freshOpening: undefined, contextRequeues: contextRequeuesOf(input) + 1 };
+    const delay = config.harness.contextRequeueDelaySeconds;
+    const availableAt = delay ? new Date(Date.now() + delay * 1000).toISOString() : null;
+    const task = transaction.insert(tasks).values({ subjectId, action, input: fresh, issueOpening, priority, reason: error.message, availableAt }).returning().get()!;
     recordEvent({ subjectId, taskId: task.id, type: "task.enqueued", data: { action, priority: task.priority, reason: task.reason } }, transaction);
     return run;
   }, { behavior: "immediate" });

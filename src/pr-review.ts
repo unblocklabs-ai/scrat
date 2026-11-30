@@ -1,13 +1,13 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describeError, errorCode, SupersededError, transientInferenceCode } from "./errors.ts";
-import { InterruptedError, type Reviewer } from "./results.ts";
+import { InterruptedError, type Reviewer, settleIssueDecision } from "./results.ts";
 import { executePi, type PiOptions, saveReviewer } from "./pi.ts";
 import { getRun, updateRun } from "./run-history.ts";
 
 type ConfiguredReviewer = Pick<Reviewer, "provider" | "model" | "thinkingLevel">;
 
-export async function reviewPullRequest(options: PiOptions & { contextDir: string }, context: string, requireGrade = true, configuredReviewers?: readonly ConfiguredReviewer[]) {
+export async function reviewPullRequest(options: PiOptions & { contextDir: string }, context: string, requireGrade = true, configuredReviewers?: readonly ConfiguredReviewer[], issue = false) {
   const { log, contextDir, storefront } = options;
   let { run } = options;
   if (run.reviewers.length !== 1 && run.reviewers.length !== 2) throw new Error("PR review requires one or two configured reviewers");
@@ -18,7 +18,7 @@ export async function reviewPullRequest(options: PiOptions & { contextDir: strin
     if (panel && !reviewer.error && reviewer.result?.outcome === "complete" && Boolean(reviewer.result.storefront) === Boolean(storefront)) return reviewer.result;
     if (panel && (reviewer.result || reviewer.error)) saveReviewer(run.id, index, { result: undefined, error: undefined });
     try {
-      const result = await executePi({ ...options, run: { ...run, ...reviewer }, log: log.child({ reviewer: index, model: reviewer.model }) }, { context, reviewerIndex: index, requireGrade });
+      const result = settleIssueDecision(await executePi({ ...options, run: { ...run, ...reviewer }, log: log.child({ reviewer: index, model: reviewer.model }) }, { context, reviewerIndex: index, requireGrade }), issue);
       saveReviewer(run.id, index, { result, error: undefined });
       if (panel && result.outcome !== "complete") throw new Error(`Reviewer returned ${result.outcome}: ${result.text}`);
       return result;

@@ -348,7 +348,7 @@ async function candidateCommit({ workspace, startHeadSha }: Change) {
     const { name, email } = botAuthor();
     return await git(workspace.path, ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "commit-tree", tree, "-p", "HEAD", "-m", "Self-review candidate"]);
   } finally {
-    await rm(index, { force: true });
+    await Promise.all([rm(index, { force: true }), rm(`${index}.lock`, { force: true })]);
   }
 }
 

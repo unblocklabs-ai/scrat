@@ -279,7 +279,7 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
           result = { outcome, text, paths: [], ready: false, data: submittedData };
         } else {
           if (!output) throw new ResultFormatError("Pi returned an empty response");
-          result = parseResult(output, [], { requireGrade, labelCategories, selfReview });
+          result = parseResult(output, [], { requireGrade, labelCategories, selfReview, acceptDecision });
         }
         const problem = graded && result.outcome === "complete" ? storefrontProblem(result, config.storefront.limits.regressionMaxGrade, regressionReported) : undefined;
         regressionReported ||= result.storefront === "regression";

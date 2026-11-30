@@ -86,6 +86,9 @@ export class SecretLeakError extends Error {
 
 export const agentIncompleteCode = "AGENT_INCOMPLETE";
 
+export const settleIssueDecision = (result: AgentResult, issue: boolean): AgentResult =>
+  issue && result.outcome === "needs_decision" ? { ...result, outcome: "complete", ready: false } : result;
+
 export function assertComplete(result: AgentResult, acceptDecision = false) {
   if (result.outcome !== "complete" && !(acceptDecision && result.outcome === "needs_decision")) {
     throw Object.assign(new Error(`Agent returned ${result.outcome}: ${result.text}`), { code: agentIncompleteCode });
@@ -127,13 +130,13 @@ function popIssues(lines: string[]) {
   return issues.reverse();
 }
 
-const anyOf = (values: readonly string[]) => `${values.slice(0, -1).join(", ")}, or ${values.at(-1)}`;
+const anyOf = (values: readonly string[]) => values.length > 2 ? `${values.slice(0, -1).join(", ")}, or ${values.at(-1)}` : values.join(" or ");
 
-function popFooter<T extends string>(lines: string[], token: string, values: readonly T[]) {
+function popFooter<T extends string>(lines: string[], token: string, values: readonly T[], shown: readonly string[] = values) {
   const line = lines.at(-1)?.trim();
   if (!line?.startsWith(`${token}:`)) return undefined;
   const value = values.find((candidate) => line === `${token}: ${candidate}`);
-  if (!value) throw new ResultFormatError(`Pi must return a valid ${token}: ${anyOf(values)}`);
+  if (!value) throw new ResultFormatError(`Pi must return a valid ${token}: ${anyOf(shown)}`);
   lines.pop();
   return value;
 }
@@ -165,10 +168,11 @@ function popLabelSelections(lines: string[]) {
   return value;
 }
 
-export function parseResult(output: string, paths: string[], { requireGrade = false, labelCategories, selfReview = false }: { requireGrade?: boolean; labelCategories?: readonly LabelCategory[]; selfReview?: boolean } = {}): AgentResult {
+export function parseResult(output: string, paths: string[], { requireGrade = false, labelCategories, selfReview = false, acceptDecision = false }: { requireGrade?: boolean; labelCategories?: readonly LabelCategory[]; selfReview?: boolean; acceptDecision?: boolean } = {}): AgentResult {
   const lines = output.trim().split("\n");
-  const outcome = popFooter(lines, "SCRAT_STATUS", outcomes);
-  if (!outcome) throw new ResultFormatError(`Pi must end its response with SCRAT_STATUS: ${anyOf(outcomes)}`);
+  const offered = offeredOutcomes(acceptDecision);
+  const outcome = popFooter(lines, "SCRAT_STATUS", outcomes, offered);
+  if (!outcome) throw new ResultFormatError(`Pi must end its response with SCRAT_STATUS: ${anyOf(offered)}`);
   if (selfReview) {
     const decided = popFooter(lines, "SCRAT_VERDICT", selfReviewVerdicts);
     const text = lines.join("\n").trim();

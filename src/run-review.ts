@@ -9,7 +9,7 @@ import { createMergeCommit, prepareTarget } from "./git.ts";
 import { currentPrReview } from "./pr-assessment.ts";
 import { retainReviewScope } from "./review-paths.ts";
 import { getRun, latestCompletedRun, latestPriorRunOfTask, updateRun } from "./run-history.ts";
-import { type AgentResult, assertComplete, hasReviewCheckpoint } from "./results.ts";
+import { type AgentResult, assertComplete, hasReviewCheckpoint, settleIssueDecision } from "./results.ts";
 import type { Workspace } from "./schema.ts";
 import { childEnvironment } from "./secrets.ts";
 import { isBaseOnly, parseTriggerInput } from "./triggers.ts";
@@ -155,8 +155,7 @@ export async function reviewRun(ctx: Ctx, observed: Observed | undefined) {
     } : undefined,
     input: { workspace: review.workspace, evaluated, diffBaseSha: review.diffBaseSha, diffPaths, mainSha: review.mainSha, headSha: review.headSha, baseRef: review.mainSha, mergeInProgress: false, baseOnly },
   });
-  const issueReview = subject.kind === "item" && !manifest.publish.includes("pr_assessment");
-  const result: AgentResult = issueReview && assessed.outcome === "needs_decision" ? { ...assessed, outcome: "complete", ready: false } : assessed;
+  const result = settleIssueDecision(assessed, ctx.item?.kind === "issue");
   if (observed) result.paths = await retainedScope(ctx, observed, evaluated, review.headSha, diffPaths, result.paths);
   updateRun(run.id, { result, stage: "validating" });
   assertComplete(result);

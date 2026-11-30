@@ -7524,9 +7524,14 @@ fi
       assert.match(reject("sync"), /stale_override\/workflow.yaml: override: true requires a workflow in a lower layer/);
       assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
       rmSync(resolve(client, "stale_override"), { recursive: true });
+      for (const file of ["app/workflows/review_pr/run.ts", resolve(client, "review_issue/run.ts")]) {
+        fs.appendFileSync(file, "\ndeclare global { type WorkflowBatchContract = string; }\n");
+      }
       const broken = save("Script type error");
       pin(broken);
-      assert.match(reject("sync"), /Property 'doesNotExist' does not exist on type 'WorkflowContext'/);
+      const diagnostics = reject("sync");
+      assert.match(diagnostics, /Property 'doesNotExist' does not exist on type 'WorkflowContext'/);
+      assert.match(diagnostics, /Duplicate identifier 'WorkflowBatchContract'/, "sync must retain errors that exist only when scripts are checked together");
       assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
 
       workflow(client, "review_issue", "Second client review", true, "ctx.workflow.name");

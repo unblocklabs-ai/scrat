@@ -221,14 +221,8 @@ async function main() {
       if (!group.length) continue;
       const batchError = await checkScripts(group.map((entry) => entry.scriptPath), standalone);
       if (!batchError) continue;
-      if (group.length === 1) {
-        problems.push(`${group[0]!.name}: run.ts type check failed:\n${batchError}`);
-        continue;
-      }
-      for (const entry of group) {
-        const diagnostic = await checkScripts([entry.scriptPath], standalone);
-        if (diagnostic) problems.push(`${entry.name}: run.ts type check failed:\n${diagnostic}`);
-      }
+      const prefix = group.length === 1 ? `${group[0]!.name}: ` : "";
+      problems.push(`${prefix}run.ts type check failed:\n${batchError}`);
     }
     if (problems.length) {
       for (const problem of problems) console.error(`FAIL\t${problem}`);

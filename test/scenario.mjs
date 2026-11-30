@@ -744,6 +744,55 @@ const commitReview = async (variant) => {
     assert.equal(posts().length, 2); assert.equal(f.writes.length, writes);
   }
 };
+function workflowRepositoryFixture() {
+  const local = resolve("app/scrat.local.json");
+  const base = JSON.parse(readFileSync(local, "utf8"));
+  const source = resolve("workflow-source");
+  execFileSync("git", ["init", "-b", "main", source], { stdio: "ignore" });
+  const pointer = resolve("data/workflows-repo/current");
+  const checkout = (sha) => resolve("data/workflows-repo/checkouts", sha);
+  const cli = (...args) => {
+    const result = spawnSync(process.execPath, [resolve("app/src/workflow-cli.ts"), ...args], { encoding: "utf8" });
+    assert.ifError(result.error);
+    return result;
+  };
+  const ok = (...args) => {
+    const result = cli(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const reject = (...args) => {
+    const result = cli(...args);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    return result.stdout + result.stderr;
+  };
+  const setRepo = (repo, extra = {}) => writeFileSync(local, JSON.stringify({ ...base, workflows: { ...base.workflows, repo, trustLocalScripts: true, ...extra } }));
+  const pin = (ref, extra, repo = {}) => setRepo({ url: source, ref, layers: ["shared", "clients/x"], keepCheckouts: 1, ...repo }, extra);
+  const workflow = (layer, name, label, override, script) => {
+    const dir = resolve(layer, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(resolve(dir, "workflow.yaml"), [
+      `name: ${name}`, `description: ${label}`, "mode: review", "on: {manual: true}",
+      "defaults: {provider: fixture, model: gpt-6.2-sol, thinkingLevel: high}", ...(override ? ["override: true"] : []), "",
+    ].join("\n"));
+    if (script === undefined) writeFileSync(resolve(dir, "SKILL.md"), `# ${label}\n`);
+    else writeFileSync(resolve(dir, "run.ts"), `import type { WorkflowContext } from "scrat";\nexport default async (ctx: WorkflowContext) => ${script};\n`);
+  };
+  const save = (label) => {
+    git(source, "add", ".");
+    commit(source, label);
+    return git(source, "rev-parse", "HEAD");
+  };
+  const shared = resolve(source, "shared"), client = resolve(source, "clients/x");
+  const listed = (name) => ok("list").split("\n").find((line) => line.startsWith(`${name}\t`)).split("\t");
+  workflow(shared, "review_issue", "Shared review", true);
+  workflow(shared, "shared_only", "Shared only");
+  workflow(client, "review_issue", "Client review", true, "ctx.workflow.name");
+  writeFileSync(resolve(client, "package.json"), '\uFEFF{"type":"module"}\n');
+  const first = save("Valid shared and client layers");
+  return { first, source, pointer, checkout, ok, reject, pin, workflow, save, client, listed };
+}
+
 export const scenarios = {
   item_labels: { title: "optional item labeling backfills independently, uses configured categories, preserves grades, requeues commits and rejects invalid or stale classifications", configure: [(config) => {
     for (const name of ["review_issue", "resolve_conflicts", "address_pr_feedback", "address_review"]) config.workflows[name].enabled = false;
@@ -7427,56 +7476,12 @@ fi
       await assert.rejects(cli("replay", managed.id, "--plan"), { stderr: /managed-pipeline workflows are not replayable/ });
     },
   },
-  workflow_repo_sync: {
-    title: "workflow sync verifies pinned Git bundles and overlays before switching current, with safe offline reuse and retention",
+  workflow_repo_resolution: {
+    title: "workflow repository configuration validates pinned refs and layers, resolves overlay precedence and reuses an offline checkout",
     run: async () => {
-      const local = resolve("app/scrat.local.json");
-      const base = JSON.parse(readFileSync(local, "utf8"));
-      const source = resolve("workflow-source");
-      execFileSync("git", ["init", "-b", "main", source], { stdio: "ignore" });
-      const pointer = resolve("data/workflows-repo/current");
-      const checkout = (sha) => resolve("data/workflows-repo/checkouts", sha);
-      const cli = (...args) => {
-        const result = spawnSync(process.execPath, [resolve("app/src/workflow-cli.ts"), ...args], { encoding: "utf8" });
-        assert.ifError(result.error);
-        return result;
-      };
-      const ok = (...args) => {
-        const result = cli(...args);
-        assert.equal(result.status, 0, result.stderr);
-        return result.stdout;
-      };
-      const reject = (...args) => {
-        const result = cli(...args);
-        assert.equal(result.status, 1, result.stdout + result.stderr);
-        return result.stdout + result.stderr;
-      };
-      const setRepo = (repo, extra = {}) => writeFileSync(local, JSON.stringify({ ...base, workflows: { ...base.workflows, repo, trustLocalScripts: true, ...extra } }));
-      const pin = (ref, extra, repo = {}) => setRepo({ url: source, ref, layers: ["shared", "clients/x"], keepCheckouts: 1, ...repo }, extra);
-      const workflow = (layer, name, label, override, script) => {
-        const dir = resolve(layer, name);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(resolve(dir, "workflow.yaml"), [
-          `name: ${name}`, `description: ${label}`, "mode: review", "on: {manual: true}",
-          "defaults: {provider: fixture, model: gpt-6.2-sol, thinkingLevel: high}", ...(override ? ["override: true"] : []), "",
-        ].join("\n"));
-        if (script === undefined) writeFileSync(resolve(dir, "SKILL.md"), `# ${label}\n`);
-        else writeFileSync(resolve(dir, "run.ts"), `import type { WorkflowContext } from "scrat";\nexport default async (ctx: WorkflowContext) => ${script};\n`);
-      };
-      const save = (label) => {
-        git(source, "add", ".");
-        commit(source, label);
-        return git(source, "rev-parse", "HEAD");
-      };
-      const shared = resolve(source, "shared"), client = resolve(source, "clients/x");
-      const listed = (name) => ok("list").split("\n").find((line) => line.startsWith(`${name}\t`)).split("\t");
+      const { first, source, pointer, checkout, ok, reject, pin, workflow, listed } = workflowRepositoryFixture();
       assert.match(ok("sync"), /No workflows.repo configured/);
       assert.equal(listed("review_issue").at(-1), "builtin");
-      workflow(shared, "review_issue", "Shared review", true);
-      workflow(shared, "shared_only", "Shared only");
-      workflow(client, "review_issue", "Client review", true, "ctx.workflow.name");
-      writeFileSync(resolve(client, "package.json"), '\uFEFF{"type":"module"}\n');
-      const first = save("Valid shared and client layers");
       for (const [repo, field] of [[{ url: " " }, "url"], [{ ref: "main" }, "ref"], [{ layers: [] }, "layers"],
         [{ layers: ["shared/../clients/x"] }, "layers"], [{ layers: ["/shared"] }, "layers"], [{ layers: ["C:\\shared"] }, "layers"],
         [{ keepCheckouts: 0 }, "keepCheckouts"], [{ keepCheckouts: 1.5 }, "keepCheckouts"], [{ unknown: true }, "unknown"]]) {
@@ -7502,6 +7507,14 @@ fi
       fs.renameSync(source, `${source}-offline`);
       assert.match(ok("sync"), new RegExp(`already synced at ${first}`));
       fs.renameSync(`${source}-offline`, source);
+    },
+  },
+  workflow_repo_sync: {
+    title: "workflow sync validates candidates before switching current and retains the previous and live daemon checkouts across generations",
+    run: async () => {
+      const { first, pointer, checkout, ok, reject, pin, workflow, save, client, listed } = workflowRepositoryFixture();
+      pin(first);
+      ok("sync");
       const pidFile = resolve("data/serve.pid");
       const checkoutFile = resolve("data/serve.workflows-checkout");
       writeFileSync(pidFile, `${process.pid}\n`);

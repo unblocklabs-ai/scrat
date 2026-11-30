@@ -6,7 +6,7 @@ import { defaultPriorityOf, isWorkflow, workflowOf, workflows } from "./workflow
 import { config, isWorkflowEnabled } from "./config.ts";
 import { findItem, sameRepository } from "./repository.ts";
 import { db } from "./db.ts";
-import { CompetingImplementation, competingImplementationCode, describeError, type ErrorDetails, errorCode, errorMessage, ImplementationEnded, transientInferenceCode } from "./errors.ts";
+import { CompetingImplementation, competingImplementationCode, describeError, type ErrorDetails, errorCode, errorMessage, ImplementationContextChanged, ImplementationEnded, transientInferenceCode } from "./errors.ts";
 import type { GitHubRepository } from "./github.ts";
 import type { IssueImplementation } from "./github-types.ts";
 import { botSlug } from "./identity.ts";
@@ -329,6 +329,22 @@ export function finishRun(runId: string, outcome: { status: "completed" } | { st
       const { subjectId } = getTask(run.taskId, transaction)!;
       transaction.update(subjects).set({ state: "closed" }).where(and(eq(subjects.id, subjectId), eq(subjects.kind, "workflow"))).run();
     }
+    return run;
+  }, { behavior: "immediate" });
+  signalWork();
+  return finished;
+}
+
+export function requeueImplementation(runId: string, error: ImplementationContextChanged) {
+  const finished = db.transaction((transaction) => {
+    const run = closeRun(transaction, runId, describeError(error), (run) => ({
+      set: { status: "cancelled", lastCompetingPullRequest: null }, event: cancelled(getTask(run.taskId, transaction)!, error.message),
+    }));
+    const { subjectId, action, input, issueOpening, priority } = getTask(run.taskId, transaction)!;
+    if (pendingTaskOf(transaction, subjectId, action)) return run;
+    const { freshOpening: _, ...fresh } = { ...input, freshOpening: undefined };
+    const task = transaction.insert(tasks).values({ subjectId, action, input: fresh, issueOpening, priority, reason: error.message }).returning().get()!;
+    recordEvent({ subjectId, taskId: task.id, type: "task.enqueued", data: { action, priority: task.priority, reason: task.reason } }, transaction);
     return run;
   }, { behavior: "immediate" });
   signalWork();

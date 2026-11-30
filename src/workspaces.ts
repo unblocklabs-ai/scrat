@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "./db.ts";
 import { recordEvent, type EventReferences } from "./events.ts";
 import { changedPaths, commitOf, git, headOf, hasPendingMerge, identity, isAncestor, mergeHeadOf } from "./git.ts";
 import { botSlug } from "./identity.ts";
-import { withOperation } from "./logging.ts";
+import { logger, withOperation } from "./logging.ts";
 import { runs, subjects, workspaces, type Run, type Workspace } from "./schema.ts";
 import { errorMessage, ifMissing, UnpublishedWorkspaceError, WorkflowPushRejected } from "./errors.ts";
 import { SecretLeakError } from "./results.ts";
@@ -37,7 +37,21 @@ export async function workspaceMatchesCommit({ path }: Workspace, commitSha: str
     && !await git(path, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
 }
 
+const staleLock = /^(?:index|scrat-self-review-index-[0-9a-f-]+)\.lock$/;
+
+export async function clearStaleGitLocks(workspacePath: string) {
+  const gitDir = resolve(workspacePath, ".git");
+  if (!(await ifMissing(lstat(gitDir), undefined))?.isDirectory()) return;
+  for (const name of await readdir(gitDir)) {
+    if (!staleLock.test(name)) continue;
+    const lock = resolve(gitDir, name);
+    if (!(await ifMissing(lstat(lock), undefined))?.isFile()) continue;
+    if (await ifMissing(unlink(lock).then(() => true), false)) logger.warn({ event: "workspace.stale_git_lock_removed", path: lock });
+  }
+}
+
 export async function stageTree(path: string) {
+  await clearStaleGitLocks(path);
   await git(path, ["add", "--all"]);
   return git(path, ["write-tree"]);
 }
@@ -241,6 +255,7 @@ export async function removeWorkspace(workspaceId: string, references: EventRefe
 }
 
 export async function commitWorkspace(workspace: Workspace, message: string, author: { name: string; email: string }, references: EventReferences = {}) {
+  await clearStaleGitLocks(workspace.path);
   await git(workspace.path, ["add", "--all"]);
   const staged = await git(workspace.path, ["diff", "--cached", "--name-only"]);
   const merging = await hasPendingMerge(workspace.path);

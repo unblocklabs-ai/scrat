@@ -26,7 +26,7 @@ import { activeSelfReview, type SelfReviewCritic } from "./workflows.ts";
 import { type Run, subjects, workspaces, type Workspace } from "./schema.ts";
 import { childEnvironment } from "./secrets.ts";
 import { assertCurrentImplementation } from "./tasks.ts";
-import { assertNoCommittedSecrets, checkpointMatches, checkpointWorkspace, commitWorkspace, createWorkspace, expectedBranchHead, getWorkspace, pinWorkspaceBase, removeWorkspace, stageTree, validateWorkspace, workspaceMatchesCommit } from "./workspaces.ts";
+import { assertNoCommittedSecrets, checkpointMatches, checkpointWorkspace, clearStaleGitLocks, commitWorkspace, createWorkspace, expectedBranchHead, getWorkspace, pinWorkspaceBase, removeWorkspace, stageTree, validateWorkspace, workspaceMatchesCommit } from "./workspaces.ts";
 import { botAuthor, type Ctx, type DatabaseConfig, type Environment, itemRevisions, type Observed, prepareInputsSignature, prepareWorkspace, runAgent, stopBefore } from "./run-context.ts";
 
 type Acceptance = NonNullable<Action["acceptance"]>;
@@ -193,6 +193,7 @@ async function acquireChangeWorkspace(ctx: Ctx, observed: Observed, resumedDefer
   }
   if (workspace) {
     await validateWorkspace(workspace);
+    await clearStaleGitLocks(workspace.path);
     await git(workspace.path, ["fetch", "--no-tags", "--", `${repositoryPath}/.git`, preparedHead, mainSha]);
   }
   if (validationOnly) {

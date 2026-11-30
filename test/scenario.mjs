@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import fs, { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
@@ -1754,6 +1754,11 @@ export const scenarios = {
     f.addIssue(2); f.reset(2, "quoted-only"); f.enqueue(2);
     const issue = await success(); assert.equal(issue.result.ready, false);
     assert.deepEqual(f.issues.get(2).labels, []);
+    f.addIssue(3); f.reset(3, "needs_decision"); f.enqueue(3);
+    const undecided = await success(); assert.equal(undecided.result.outcome, "complete"); assert.equal(undecided.result.ready, false);
+    assert.equal(f.comments.get(3).length, 1, "an issue review that needs a human decision is still published");
+    const system = JSON.stringify(f.requests.filter((r) => r.context.item.number === 3).at(-1).request.messages.filter((m) => m.role === "system" || m.role === "developer"));
+    assert.match(system, /SCRAT_STATUS: complete or SCRAT_STATUS: incomplete/); assert.doesNotMatch(system, /needs_decision/);
   } },
   format_retry: { title: "malformed final footers are corrected inside the same Pi session up to a cap, while implementations and undecided outcomes are not, and an incomplete review is continued within its budget", run: async () => {
     f.addIssue(1, ["scrat"]); f.reset(1, "format-once"); f.enqueue(1, "implement");
@@ -2200,13 +2205,31 @@ fi
     tasks.retryTask(mismatched.taskId);
     assert.match((await run()).error?.message, /PR head differs from the validated commit/);
   } },
+  stale_git_lock: { title: "an index.lock orphaned in a workspace by a killed agent command is removed before Scrat stages, and a symlinked lock is left alone", run: async () => {
+    let gitDir, outside;
+    f.addIssue(1, ["scrat"]); f.enqueue(1, "implement");
+    f.onModel = (context) => {
+      f.onModel = undefined; gitDir = context.workspace.path + "/.git"; outside = resolve(context.workspace.path, "../../outside.lock");
+      writeFileSync(outside, "keep\n"); writeFileSync(gitDir + "/index.lock", ""); symlinkSync(outside, gitDir + "/scrat-self-review-index-0000.lock");
+    };
+    const r = await success(); assert.ok(r.publication.pullRequestNumber);
+    assert.ok(!existsSync(gitDir + "/index.lock"));
+    assert.ok(lstatSync(gitDir + "/scrat-self-review-index-0000.lock").isSymbolicLink()); assert.equal(readFileSync(outside, "utf8"), "keep\n");
+  } },
   freshness: { title: "requirements changed during inference cannot receive an approval label", run: async () => {
     f.addIssue(1); await route(); f.reset(1, "ready");
     f.onModel = () => { f.issues.get(1).body = "New requirements"; };
     const r = await run(); assert.match(r.error.message, /context changed/); assert.equal(f.writes.length, 0);
     f.onModel = undefined; await route(); assert.ok(all(s.tasks).some((t) => t.status === "queued"));
-    f.addIssue(2); f.enqueue(2, "implement"); f.onModel = () => { f.issues.get(2).body = "Changed implementation requirements"; };
-    const stale = await run(); assert.match(stale.error.message, /context changed/); assert.equal(f.prs.length, 0);
+    f.addIssue(2, ["scrat"]); f.enqueue(2, "implement"); f.onModel = () => { f.issues.get(2).body = "Changed implementation requirements"; };
+    const stale = await run(); assert.match(stale.error.message, /issue changed during implementation/); assert.equal(f.prs.length, 0);
+    assert.equal(f.row(s.tasks, stale.taskId).status, "cancelled");
+    f.onModel = undefined; await route();
+    const requeued = all(s.tasks).filter((t) => t.subjectId === "issue-2" && t.action === "implement" && t.status === "queued");
+    assert.equal(requeued.length, 1); assert.notEqual(requeued[0].id, stale.taskId);
+    const fresh = await f.runNextTask(undefined, requeued[0].id); assert.equal(fresh.error, null, JSON.stringify(fresh.error));
+    assert.equal(fresh.workspaceId, stale.workspaceId); assert.equal(f.prs.length, 1);
+    assert.ok(!f.issues.get(2).labels.some((label) => /failed/i.test(label.name)));
   } },
   freshness_policy: { title: "one freshness policy distinguishes exact, context, irrelevant and relevant base changes", run: async () => {
     const { freshness, savedEvaluation } = await f.app("freshness.ts");

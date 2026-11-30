@@ -625,7 +625,7 @@ export function createWorkflowContext(input: CreateWorkflowContextInput): { ctx:
           run: effectiveRun,
           cwd: options.cwd,
           tools: effectiveTools,
-          scoped: { mode: "review", codemode: options.codemode ?? workflow.defaults.codemode, browser },
+          scoped: { mode: "review", codemode: options.codemode ?? workflow.defaults.codemode, browser, acceptDecision: true },
           contextDir,
           log: log.child({ workflow: workflow.name, model: effectiveRun.model }),
           stop: signal,

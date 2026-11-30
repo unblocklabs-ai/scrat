@@ -35,6 +35,8 @@ export class SupersededError extends Error {
   readonly code = "RUN_SUPERSEDED";
 }
 
+export class ImplementationContextChanged extends SupersededError {}
+
 export class CompetingImplementation extends Error {
   readonly code = competingImplementationCode;
   readonly pullRequestNumber: number;

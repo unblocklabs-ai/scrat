@@ -147,7 +147,7 @@ export async function reviewRun(ctx: Ctx, observed: Observed | undefined) {
   const changeContext = manifest.context === "change";
   const baseOnly = observed ? await settleReviewPlan(ctx, observed) : false;
   updateRun(run.id, { stage: "agent" });
-  const { result } = await runAgent(ctx, {
+  const { result: assessed } = await runAgent(ctx, {
     environment, baseSha: changeContext ? review.diffBaseSha : undefined,
     panel: manifest.agent === "panel" ? {
       baseSha: review.diffBaseSha, requireGrade: !changeContext, configuredReviewers: manifest.reviewers,
@@ -155,6 +155,8 @@ export async function reviewRun(ctx: Ctx, observed: Observed | undefined) {
     } : undefined,
     input: { workspace: review.workspace, evaluated, diffBaseSha: review.diffBaseSha, diffPaths, mainSha: review.mainSha, headSha: review.headSha, baseRef: review.mainSha, mergeInProgress: false, baseOnly },
   });
+  const issueReview = subject.kind === "item" && !manifest.publish.includes("pr_assessment");
+  const result: AgentResult = issueReview && assessed.outcome === "needs_decision" ? { ...assessed, outcome: "complete", ready: false } : assessed;
   if (observed) result.paths = await retainedScope(ctx, observed, evaluated, review.headSha, diffPaths, result.paths);
   updateRun(run.id, { result, stage: "validating" });
   assertComplete(result);

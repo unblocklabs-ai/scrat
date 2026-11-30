@@ -36,6 +36,7 @@ const reviewVerdicts = ["clean", "concerns", "breaking"] as const;
 type ReviewVerdict = typeof reviewVerdicts[number];
 const selfReviewVerdicts = ["approve", "revise"] as const;
 const outcomes = ["complete", "incomplete", "needs_decision"] as const;
+export const offeredOutcomes = (acceptDecision = false): readonly typeof outcomes[number][] => acceptDecision ? outcomes : outcomes.slice(0, 2);
 const storefrontResults = ["verified", "regression", "unavailable"] as const;
 
 type ReportedIssue = { title: string; body: string; fingerprint: string };
@@ -137,9 +138,10 @@ function popFooter<T extends string>(lines: string[], token: string, values: rea
   return value;
 }
 
-export function footerRules(requireGrade: boolean, storefront: boolean, requireLabels = false, selfReview = false) {
-  if (selfReview) return `SCRAT_VERDICT: ${anyOf(selfReviewVerdicts)} (required for a complete self-review)\nSCRAT_STATUS: ${anyOf(outcomes)} (required, and the very last line)`;
-  return `SCRAT_READY (optional, only when ready)\n${requireLabels ? 'SCRAT_LABELS: [{"category":"...","name":"..."}] (required for a complete classification; exactly one configured choice per category)\n' : ""}${storefront ? `SCRAT_STOREFRONT: ${anyOf(storefrontResults)} (required for a complete review)\n` : ""}SCRAT_OBSOLETE: true or false (optional; emit true only when your instructions confirm the PR's underlying issue is already completely resolved on main)\nSCRAT_GRADE: X (${requireGrade ? "required for a complete review; " : "optional; "}X is exactly one of ${prGrades.join(", ")}, with no plus or minus)\nSCRAT_VERDICT: ${anyOf(reviewVerdicts)} (only when your instructions ask for it)\nSCRAT_STATUS: ${anyOf(outcomes)} (required, and the very last line)`;
+export function footerRules(requireGrade: boolean, storefront: boolean, requireLabels = false, selfReview = false, acceptDecision = false) {
+  const status = `SCRAT_STATUS: ${anyOf(offeredOutcomes(acceptDecision))} (required, and the very last line)`;
+  if (selfReview) return `SCRAT_VERDICT: ${anyOf(selfReviewVerdicts)} (required for a complete self-review)\n${status}`;
+  return `SCRAT_READY (optional, only when ready)\n${requireLabels ? 'SCRAT_LABELS: [{"category":"...","name":"..."}] (required for a complete classification; exactly one configured choice per category)\n' : ""}${storefront ? `SCRAT_STOREFRONT: ${anyOf(storefrontResults)} (required for a complete review)\n` : ""}SCRAT_OBSOLETE: true or false (optional; emit true only when your instructions confirm the PR's underlying issue is already completely resolved on main)\nSCRAT_GRADE: X (${requireGrade ? "required for a complete review; " : "optional; "}X is exactly one of ${prGrades.join(", ")}, with no plus or minus)\nSCRAT_VERDICT: ${anyOf(reviewVerdicts)} (only when your instructions ask for it)\n${status}`;
 }
 
 const isLabelSelections = (value: unknown): value is LabelSelection[] => Array.isArray(value) && value.every((choice: unknown) =>

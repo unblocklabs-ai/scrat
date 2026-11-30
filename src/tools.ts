@@ -17,7 +17,8 @@ import { blobSize, gitPage } from "./git.ts";
 import { GitHubRepository } from "./github.ts";
 import { createBrowserTool, createGithubSearchTool, createHttpTool } from "./scoped-tools.ts";
 import { createReviewGitTool, omitGeneratedFromUnifiedDiff, pageText } from "./review-git.ts";
-import { sandboxCommand } from "./sandbox.ts";
+import { sandboxCommand, workspaceRoot as ownedWorkspaceRoot } from "./sandbox.ts";
+import { clearStaleGitLocks } from "./workspaces.ts";
 
 const browserSlot = createSlots(() => config.storefront.limits.browsers, "storefront.browser_waiting", "storefront.browser_started");
 
@@ -71,6 +72,7 @@ export async function createAgentTools({ run: { id: runId }, cwd, contextDir, to
         : { ...context, env: command.env };
     },
   });
+  const ownsWorkspace = scoped.mode !== "review" && dirname(workspaceRoot) === ownedWorkspaceRoot();
   const heavy = config.workspace.heavyCommands.map((pattern) => new RegExp(pattern));
   const generatedDiffPatterns = config.tools.git.generatedPaths.map((pattern) => new RegExp(pattern));
   let bashDumps = 0;
@@ -107,7 +109,12 @@ export async function createAgentTools({ run: { id: runId }, cwd, contextDir, to
       : `${sdkBash.description} Large generated/lockfile git diffs (> ${config.tools.git.generatedDiffBytes} bytes) are summarized deterministically with the full diff saved to a readable file; pass \`raw: true\` to bypass filtering.`,
     parameters: bashParameters,
     async execute(toolCallId, { command, timeout, goal, raw }, signal, onUpdate, ctx) {
-      const result = await runSdkBash(toolCallId, { command, timeout }, signal, onUpdate, ctx);
+      const result = await runSdkBash(toolCallId, { command, timeout }, signal, onUpdate, ctx).catch(async (error: unknown) => {
+        if (ownsWorkspace && (signal?.aborted || /Command (?:aborted|timed out)/.test(error instanceof Error ? error.message : ""))) {
+          await clearStaleGitLocks(workspaceRoot).catch((cleanup: unknown) => log.warn({ event: "workspace.stale_git_lock_cleanup_failed", err: cleanup }));
+        }
+        throw error;
+      });
       if (raw) return result;
       const details = result.details as { fullOutputPath?: string } | undefined;
       const structured = (result as { structuredContent?: { exit_code?: number; full_output_path?: string; output?: string; truncated?: boolean; wall_time_seconds?: number } }).structuredContent;

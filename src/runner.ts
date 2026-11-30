@@ -3,7 +3,7 @@ import { runWorkflow } from "./workflow-runner.ts";
 import { isAdvisory, toWorkflowSpec, type WorkflowPipelineSpec } from "./workflows.ts";
 import { refreshChangePublication } from "./change-publication.ts";
 import { getRepositoryPath } from "./config.ts";
-import { branchConflictCode, CompetingImplementation, ImplementationEnded, SupersededError, WorkflowPushRejected } from "./errors.ts";
+import { branchConflictCode, CompetingImplementation, ImplementationContextChanged, ImplementationEnded, SupersededError, WorkflowPushRejected } from "./errors.ts";
 import { removeRunDatabase } from "./databases.ts";
 import { GitHubRepository } from "./github.ts";
 import { freshness, savedEvaluation } from "./freshness.ts";
@@ -15,7 +15,7 @@ import { getRun, latestCompletedRun } from "./run-history.ts";
 import { publishRun } from "./publication.ts";
 import { InterruptedError } from "./results.ts";
 import { recordEvent } from "./events.ts";
-import { assertCurrentImplementation, claimTask, deferImplementation, finishRun, interruptRun, retryTransientFailure } from "./tasks.ts";
+import { assertCurrentImplementation, claimTask, deferImplementation, finishRun, interruptRun, requeueImplementation, retryTransientFailure } from "./tasks.ts";
 import { isManual, parseTriggerInput, type TriggerInput } from "./triggers.ts";
 import { getWorkspace, removeWorkspace, retainReplacedWorkspaces } from "./workspaces.ts";
 import { changeRun, restartStaleDeferredPublication } from "./run-change.ts";
@@ -68,6 +68,10 @@ async function checkPublicationContext({ run, task, manifest }: Ctx, observed: O
   if (manifest.publish.includes("pr_assessment")) await currentMainSha?.();
   else {
     const state = await freshness(savedEvaluation(evaluatedRun), { ...current, mainSha: currentMainSha }, "relevant-paths", true);
+    const { status, publishedCommitSha, pullRequestNumber } = evaluatedRun.publication;
+    if (state.kind === "stale" && state.reason === "context" && implementation && status === "pending" && !publishedCommitSha && !pullRequestNumber) {
+      throw new ImplementationContextChanged("GitHub issue changed during implementation; queued a fresh implementation");
+    }
     if (state.kind === "stale") throw new Error(state.reason === "context"
       ? "GitHub task context changed; enqueue a fresh task instead of retrying publication"
       : "Reviewed code changed; enqueue a fresh review instead of retrying publication");
@@ -240,7 +244,8 @@ export async function runNextTask(stop?: AbortSignal, taskId?: string) {
       : superseder.signal.aborted && superseder.signal.reason instanceof SupersededError && getRun(run.id)?.stage !== "publishing"
         ? superseder.signal.reason : undefined;
     if (cancelledError) {
-      const ended = finishRun(run.id, { status: "cancelled", error: cancelledError });
+      const ended = cancelledError instanceof ImplementationContextChanged ? requeueImplementation(run.id, cancelledError)
+        : finishRun(run.id, { status: "cancelled", error: cancelledError });
       operation.complete({ cancelled: cancelledError.message });
       return ended;
     }

@@ -11,7 +11,7 @@ import { db } from "./db.ts";
 import { botName, withBotName } from "./identity.ts";
 import { getRun, updateRun } from "./run-history.ts";
 import type { Run } from "./schema.ts";
-import { footerRules, InterruptedError, parseResult, ResultFormatError, type Reviewer, storefrontProblem } from "./results.ts";
+import { footerRules, InterruptedError, offeredOutcomes, parseResult, ResultFormatError, type Reviewer, storefrontProblem } from "./results.ts";
 import { gitList } from "./git.ts";
 import type { Action, ToolName } from "./manifests.ts";
 import { createAgentTools } from "./tools.ts";
@@ -22,12 +22,12 @@ import { dropModelRuntime, sharedModelRuntime } from "./model-runtime.ts";
 
 const withStorefront = (skill: string, shown: boolean) => skill.replace(/^\{\{#storefront\}\}\n([\s\S]*?)^\{\{\/storefront\}\}\n/gm, (_, body: string) => shown ? body : "");
 
-function correctionMessage(error: string, requireGrade: boolean, storefront: boolean, requireLabels: boolean, selfReview: boolean) {
-  return `Your previous final answer was not accepted: ${error}.\n\nSend your complete final answer again, with the same content, correctly formatted. It must end with these footer lines, in this order:\n${footerRules(requireGrade, storefront, requireLabels, selfReview)}`;
+function correctionMessage(error: string, requireGrade: boolean, storefront: boolean, requireLabels: boolean, selfReview: boolean, acceptDecision: boolean) {
+  return `Your previous final answer was not accepted: ${error}.\n\nSend your complete final answer again, with the same content, correctly formatted. It must end with these footer lines, in this order:\n${footerRules(requireGrade, storefront, requireLabels, selfReview, acceptDecision)}`;
 }
 
-function continuationMessage(requireGrade: boolean, storefront: boolean, requireLabels: boolean, selfReview: boolean) {
-  return `Your assessment was returned incomplete. Finish the remaining inspection, then return the full final assessment. It must end with these footer lines, in this order:\n${footerRules(requireGrade, storefront, requireLabels, selfReview)}`;
+function continuationMessage(requireGrade: boolean, storefront: boolean, requireLabels: boolean, selfReview: boolean, acceptDecision: boolean) {
+  return `Your assessment was returned incomplete. Finish the remaining inspection, then return the full final assessment. It must end with these footer lines, in this order:\n${footerRules(requireGrade, storefront, requireLabels, selfReview, acceptDecision)}`;
 }
 
 export function saveReviewer(runId: string, index: number, patch: Partial<Reviewer>) {
@@ -38,7 +38,7 @@ export function saveReviewer(runId: string, index: number, patch: Partial<Review
 }
 
 export type PiOptions = {
-  run: Run; cwd: string; tools: readonly ToolName[]; scoped: Pick<Action, "mode" | "http" | "codemode"> & { browser?: BrowserScope };
+  run: Run; cwd: string; tools: readonly ToolName[]; scoped: Pick<Action, "mode" | "http" | "codemode" | "acceptDecision"> & { browser?: BrowserScope };
   storefront?: boolean; contextDir?: string; revisions?: Record<string, string>; baseSha?: string;
   environment?: NodeJS.ProcessEnv; log: Logger; stop?: AbortSignal;
   getLiveToolCallIds?: () => Set<string>;
@@ -86,6 +86,8 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
 }) {
   const { run, cwd, tools, scoped, storefront = false, baseSha, log, stop } = options;
   const readOnly = scoped.mode === "review";
+  const acceptDecision = scoped.acceptDecision === true;
+  const statuses = offeredOutcomes(acceptDecision);
   const modelRuntime = await sharedModelRuntime();
   const model = modelRuntime.getModel(run.provider, run.model);
   if (!model) {
@@ -119,7 +121,7 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
       additionalProperties: false,
       ...submitResult.schema,
       properties: {
-        status: { type: "string", enum: ["complete", "incomplete", "needs_decision"], description: "Completion status of the assigned task." },
+        status: { type: "string", enum: [...statuses], description: "Completion status of the assigned task." },
         ...rawProps,
       },
       required: [...new Set(["status", ...rawReq])],
@@ -177,8 +179,8 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
         : "- `grep` is Rust regex: no lookahead or backreferences; set `literal: true` for exact text.",
       ...codemodeEnabled ? ["- `codemode` runs JavaScript in a QuickJS sandbox against your available tools; intermediate tool outputs stay inside the script, so use it to batch parallel reads/greps/git diffs (`Promise.allSettled`) or filter large outputs before returning concise findings."] : [],
       submitResult
-        ? "Before ending your final response, call the `submit_result` tool with your complete structured payload (including `status`: complete, incomplete, or needs_decision), then return your concise Markdown report as your final response."
-        : "End your final Markdown response with exactly one line: SCRAT_STATUS: complete, SCRAT_STATUS: incomplete, or SCRAT_STATUS: needs_decision. Complete means the assigned work is finished, not merely that this session ended. For reviews, a complete assessment may contain defects or find the issue unready; use incomplete only if the assessment itself cannot be completed. For implementation, partial work or unresolved blockers are not complete. The harness withholds incomplete implementations from publication. Put an issue's SCRAT_READY marker before the status line, only when warranted.",
+        ? `Before ending your final response, call the \`submit_result\` tool with your complete structured payload (including \`status\`: ${acceptDecision ? "complete, incomplete, or needs_decision" : "complete or incomplete"}), then return your concise Markdown report as your final response.`
+        : `End your final Markdown response with exactly one line: ${acceptDecision ? "SCRAT_STATUS: complete, SCRAT_STATUS: incomplete, or SCRAT_STATUS: needs_decision" : "SCRAT_STATUS: complete or SCRAT_STATUS: incomplete"}. Complete means the assigned work is finished, not merely that this session ended. For reviews, a complete assessment may contain defects, find the issue unready, or conclude that it needs a human decision; use incomplete only if the assessment itself cannot be completed. For implementation, partial work or unresolved blockers are not complete. The harness withholds incomplete implementations from publication. Put an issue's SCRAT_READY marker before the status line, only when warranted.`,
     ],
   });
   await resourceLoader.reload();
@@ -271,7 +273,7 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
           if (!submittedData) {
             throw new ResultFormatError("Call the submit_result tool with a valid structured payload before ending your response");
           }
-          const outcome = submittedData.status as "complete" | "incomplete" | "needs_decision";
+          const outcome = submittedData.status as typeof statuses[number];
           const text = output || (typeof submittedData.markdown === "string" ? submittedData.markdown.trim() : "");
           if (!text) throw new ResultFormatError("Provide a non-empty Markdown report in your final response after calling submit_result");
           result = { outcome, text, paths: [], ready: false, data: submittedData };
@@ -288,7 +290,7 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
           submittedData = undefined;
           await prompt(submitResult
             ? "Your assessment was returned incomplete. Finish the remaining inspection, call `submit_result` with the final payload, and return the full Markdown report."
-            : continuationMessage(requireGrade, graded, labelCategories !== undefined, selfReview));
+            : continuationMessage(requireGrade, graded, labelCategories !== undefined, selfReview, acceptDecision));
           corrections--;
           continue;
         }
@@ -309,7 +311,7 @@ export async function executePi(options: PiOptions, { context, sessionFile, revi
           ? keepValidPayload
             ? `Your previous final answer was not accepted: ${error.message}. Your structured payload is already recorded; now return your complete Markdown report.`
             : `Your previous final answer was not accepted: ${error.message}. Call \`submit_result\` with a valid payload and return your complete Markdown report.`
-          : correctionMessage(error.message, requireGrade, graded, labelCategories !== undefined, selfReview));
+          : correctionMessage(error.message, requireGrade, graded, labelCategories !== undefined, selfReview, acceptDecision));
       }
     }
   } finally {

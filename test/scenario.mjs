@@ -3699,7 +3699,14 @@ fi
     const written = JSON.parse(readFileSync("data/pi-models.json", "utf8")).providers[provider];
     assert.equal(written.baseUrl, "http://override.invalid/v1"); assert.equal(written.apiKey, defaults.providers[provider].apiKey);
     assert.deepEqual(written.models, defaults.providers[provider].models);
-
+  } },
+  config_label_overrides: { title: "local label_items overrides survive shipped manifest upgrades and invalid label configs are rejected at startup", run: async () => {
+    const local = resolve("app/scrat.local.json");
+    const probe = (overrides, code) => {
+      writeFileSync(local, JSON.stringify(overrides));
+      const script = `const { config } = await import(${JSON.stringify(resolve("app/src/config.ts"))}); ${code}`;
+      return execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    };
     const labelConfig = {
       targets: ["issues", "prs"],
       issue_labels: [{ category: "type", choices: [{ name: "bug", description: "A reported defect" }] }],
@@ -7167,14 +7174,17 @@ fi
       const reqBeforeNoWs = f.requests.length;
       f.script = [
         { name: "read", args: { path: "workflow-canary.txt" } },
+        { name: "read", args: { path: resolve("checkout/workflow-canary.txt") } },
         "No repo access confirmed.\nSCRAT_STATUS: complete",
       ];
       const noWsTask = tasks.enqueueWorkflowRun("no-workspace");
       const noWsRun = await f.runNextTask(undefined, noWsTask.id);
       assert.ok(noWsRun && !noWsRun.error, noWsRun?.error?.message);
-      const noWsToolOutput = f.requests.slice(reqBeforeNoWs).at(-1).request.messages.filter((m) => m.role === "tool").map((m) => String(m.content)).join("\n");
-      assert.match(noWsToolOutput, /^Path is outside the workspace: .*workflow-canary\.txt$/, "skill-only workflow without workspace:read must be refused with the outside-workspace error");
-      assert.doesNotMatch(noWsToolOutput, /workflow-canary-7f3a91/, "skill-only workflow without workspace:read must not see repositoryPath");
+      const noWsToolOutputs = f.requests.slice(reqBeforeNoWs).at(-1).request.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+      assert.equal(noWsToolOutputs.length, 2);
+      assert.match(noWsToolOutputs[0], /ENOENT:.*scrat-wf-no-workspace-cwd-.*workflow-canary\.txt/, "relative read in no-workspace workflow must hit its empty isolated cwd");
+      assert.match(noWsToolOutputs[1], /^Path is outside the workspace: .*workflow-canary\.txt$/, "absolute read into repositoryPath without workspace:read must be refused");
+      assert.doesNotMatch(noWsToolOutputs.join("\n"), /workflow-canary-7f3a91/, "skill-only workflow without workspace:read must not see repositoryPath");
 
       branchOff("merged-fix", "src/app.ts", "export const value = 42;\n");
       const oldClosed = new Date().toISOString();
@@ -7541,6 +7551,21 @@ fi
       assert.equal(existsSync(checkout(broken)), false);
       assert.match(ok("sync"), /already synced/);
       assert.equal(existsSync(checkout(first)), true, "idempotent sync still protects the previous checkout");
+    },
+  },
+  workflow_repo_sync_locks: {
+    title: "workflow sync enforces lock ownership, recovers dead locks, retains the live daemon checkout across generations, and times out hanging validation",
+    run: async () => {
+      const { first, pointer, checkout, ok, reject, pin, workflow, save, client } = workflowRepositoryFixture();
+      pin(first);
+      ok("sync");
+      writeFileSync(resolve("data/serve.pid"), `${process.pid}\n`);
+      writeFileSync(resolve("data/serve.workflows-checkout"), `${realpathSync(checkout(first))}\n`);
+
+      workflow(client, "review_issue", "Second client review", true, "ctx.workflow.name");
+      const second = save("Second valid client layer");
+      pin(second);
+      assert.match(ok("sync"), new RegExp(`${first} -> ${second}.*Restart scrat.service`));
 
       const lock = resolve("data/workflows-repo/sync.lock");
       const startedAt = new Date().toISOString();

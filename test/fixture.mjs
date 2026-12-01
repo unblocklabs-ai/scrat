@@ -53,7 +53,7 @@ export async function fixture(scenario, spec) {
   if (template && !spec.seed) {
     for (const name of ["seed", "remote.git"]) cpSync(resolve(template, name), name, { recursive: true });
   } else seedRepositories(root, spec.seed);
-  writeFileSync("gitconfig", `[url "${resolve("remote.git")}"]\n insteadOf = https://github.com/fixture/project.git\n`);
+  writeFileSync("gitconfig", `[user]\n name = Fixture\n email = fixture@example.invalid\n[url "${resolve("remote.git")}"]\n insteadOf = https://github.com/fixture/project.git\n`);
   process.env.GIT_CONFIG_GLOBAL = resolve("gitconfig");
   const patMode = scenario === "pat_auth", pat = "ghp_" + "a1B2c3D4e".repeat(4), user = { login: "Agent-Account", status: 200 }, githubApp = { slug: "scrat-unblock" };
   if (patMode) delete process.env.GITHUB_APP_PRIVATE_KEY;

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -118,7 +118,7 @@ export async function runWorkflow({
     if (workflow.permissions.workspace.includes("read")) {
       output = await ctx.workspace.withCheckout(ctx.workspace.baseBranch, (ws) => runAgent(ws.path, ws.baseSha));
     } else {
-      const isolated = await mkdtemp(join(tmpdir(), `scrat-wf-${workflow.name}-cwd-`));
+      const isolated = await realpath(await mkdtemp(join(tmpdir(), `scrat-wf-${workflow.name}-cwd-`)));
       try {
         await git(isolated, ["init", "-q"]);
         output = await runAgent(isolated);

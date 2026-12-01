@@ -24,7 +24,7 @@ env:
 
 jobs:
   plan:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
       mode: ${{ steps.select.outputs.mode }}
@@ -45,7 +45,7 @@ jobs:
       - run: node scripts/ci/budget.mjs
 
   workflow-lint:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - run: echo "SCRAT_JOB_START=$(date +%s%3N)" >> "$GITHUB_ENV"
@@ -67,7 +67,7 @@ jobs:
 
   static:
     name: ${{ matrix.check }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     strategy:
       fail-fast: false
@@ -101,7 +101,7 @@ jobs:
   test:
     name: test-${{ matrix.shard }}
     needs: plan
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       fail-fast: false
@@ -129,13 +129,27 @@ jobs:
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
       - run: node scripts/ci/shard.mjs prepare "$MODE" "$INDEX" "$COUNT"
+      - name: Ensure ripgrep is installed
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update -qq -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-"
+            sudo apt-get install -y --no-install-recommends ripgrep
+          fi
+      - id: corepack-cache
+        if: env.SCRAT_NEEDS_SANDBOX == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/node/corepack
+          key: corepack-pnpm-11.7.0-${{ runner.os }}-${{ runner.arch }}
       - if: env.SCRAT_NEEDS_SANDBOX == 'true'
         run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           if ! test -x /usr/bin/bwrap; then
-            sudo apt-get update -qq
+            sudo apt-get update -qq -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-"
             sudo apt-get install -y --no-install-recommends bubblewrap
           fi
-          npm exec --yes --package=corepack@0.36.0 -- corepack prepare pnpm@11.7.0 --activate
+      - if: env.SCRAT_NEEDS_SANDBOX == 'true' && steps.corepack-cache.outputs.cache-hit != 'true'
+        run: npm exec --yes --package=corepack@0.36.0 -- corepack prepare pnpm@11.7.0 --activate
       - if: env.SCRAT_NEEDS_SYSTEMD == 'true'
         run: |
           sudo loginctl enable-linger "$(id -un)"
@@ -144,13 +158,24 @@ jobs:
           export XDG_RUNTIME_DIR
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           test -S "$XDG_RUNTIME_DIR/bus"
-          systemd-run --user --scope --quiet -p MemoryMax=128M -- true
+          systemd-run --user --scope --quiet -p MemoryMax=128M -p OOMPolicy=stop -- true
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+      - id: docker-cache
+        if: env.SCRAT_NEEDS_DOCKER == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/postgres-16-alpine.tar
+          key: docker-postgres-16-alpine-${{ runner.os }}-${{ runner.arch }}
       - if: env.SCRAT_NEEDS_DOCKER == 'true'
         run: |
           docker info > /dev/null
-          docker pull postgres:16-alpine
+          if test -f "$RUNNER_TEMP/postgres-16-alpine.tar"; then
+            docker load -i "$RUNNER_TEMP/postgres-16-alpine.tar"
+          else
+            docker pull postgres:16-alpine
+            docker save postgres:16-alpine -o "$RUNNER_TEMP/postgres-16-alpine.tar"
+          fi
       - run: |
           echo "SCRAT_JOB_READY=$(date +%s%3N)" >> "$GITHUB_ENV"
           npm test
@@ -162,7 +187,7 @@ jobs:
     name: scrat-ci
     needs: [plan, workflow-lint, static, test]
     if: always()
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 1
     permissions:
       contents: read

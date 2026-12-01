@@ -723,17 +723,15 @@ const commitReview = async (variant) => {
     assert.equal(all(s.slackThreads).length, 2); assert.equal(f.writes.length, 0);
   } else if (variant === "restart") {
     assert.equal(await push("Restart"), 1);
-    const claim = tasks.claimTask();
-    const { postMessage } = await f.app("slack.ts");
-    const ts = await postMessage({ channel, text: "root" });
-    db.insert(s.slackThreads).values({ subjectId: claim.subject.id, channel, ts }).run();
-    execFileSync(process.execPath, [resolve("app/src/recover.ts"), claim.run.id], { stdio: "pipe" });
-    const interrupted = f.row(s.runs, claim.run.id); assert.equal(interrupted.error.code, "RUN_INTERRUPTED");
-    tasks.retryTask(interrupted.taskId);
+    const stop = new AbortController(); f.modes.set(0, "stall"); f.onModel = () => stop.abort();
+    const interrupted = await f.runNextTask(stop.signal); f.onModel = undefined; f.reset(0, "normal");
+    assert.equal(interrupted.error.code, "RUN_INTERRUPTED"); assert.equal(f.row(s.tasks, interrupted.taskId).status, "queued");
+    assert.equal(roots().length, 1); assert.equal(posts().length, 1); assert.equal(all(s.slackThreads).length, 1);
+    const [saved] = all(s.slackThreads), ts = saved.ts, attempted = reviewRequests().length;
     const done = await success();
     assert.equal(done.retryOfRunId, null); assert.equal(roots().length, 1); assert.equal(posts().length, 2);
-    assert.equal(posts()[1].body.thread_ts, ts); assert.equal(all(s.slackThreads).length, 1); assert.equal(done.publication.slackReplyTs, "1700000000.000002");
-    assert.equal(reviewRequests().length, 4);
+    assert.equal(posts()[1].body.thread_ts, ts); assert.deepEqual(all(s.slackThreads), [saved]); assert.equal(done.publication.slackReplyTs, "1700000000.000002");
+    assert.equal(reviewRequests().length - attempted, 4);
   } else if (variant === "isolation") {
     const token = process.env.SLACK_BOT_TOKEN, { childEnvironment } = await f.app("secrets.ts");
     const probed = readFileSync("isolation.jsonl", "utf8"), writes = f.writes.length;
@@ -1530,10 +1528,12 @@ export const scenarios = {
     } finally { unblock(); globalThis.fetch = fetch; }
   } },
   grade_failure: { title: "grade delivery failures cannot prevent durable review tasks or block other PRs", run: async () => {
-    await implement(1); await implement(2); await route(); await success(); await success();
-    changeMain("src/app.ts", "export const value = 99;\n");
+    changeMain("src/helper.ts", "export const helper = 1;\n");
+    await implement(1); await implement(2); f.reset(201, "helper"); f.reset(202, "helper"); await route(); await success(); await success();
+    changeMain("src/helper.ts", "export const helper = 2;\n");
     f.faults.label.add(201); await route();
-    for (const number of [201, 202]) assert.ok(all(s.tasks).some((t) => t.status === "queued" && f.row(s.items, t.subjectId).payload.number === number));
+    const queued = all(s.tasks).filter((t) => t.status === "queued");
+    assert.deepEqual(queued.map((t) => [t.action, f.row(s.items, t.subjectId).payload.number]).sort((a, b) => a[1] - b[1]), [["review_pr", 201], ["review_pr", 202]]);
     assert.deepEqual(f.prs[0].labels.map((label) => label.name), ["B · Solid"]);
     await route(); assert.deepEqual(f.prs[0].labels, []);
   } },
@@ -1558,7 +1558,7 @@ export const scenarios = {
     writeFileSync(resolve(remote, "hooks/post-receive"), `#!/bin/sh\ncat >> "${pushLog}"\n`, { mode: 0o755 });
     const pushes = () => existsSync(pushLog) ? readFileSync(pushLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
     const trace = [], record = f.writes.push.bind(f.writes);
-    f.writes.push = (write) => { trace.push({ type: write.type, pushes: pushes() }); return record(write); };
+    f.writes.push = (write) => { trace.push({ type: write.type, pushes: pushes(), branch: write.head && git(remote, "rev-parse", write.head) }); return record(write); };
     const types = (from) => trace.slice(from).map((entry) => entry.type);
     const preset = (saved, receipts) => db.update(s.runs).set({ publication: { ...saved.publication, ...receipts } }).where(eq(s.runs.id, saved.id)).run();
     const posts = () => f.slack.calls.filter((call) => call.method === "chat.postMessage");
@@ -1583,7 +1583,7 @@ export const scenarios = {
 
     f.addIssue(1, ["scrat"]); f.enqueue(1, "implement");
     const implemented = await success();
-    assert.deepEqual(types(0), ["pr"]); assert.ok(trace[0].pushes > 0, "the branch is pushed before the PR is created");
+    assert.deepEqual(types(0), ["pr"]); assert.equal(trace[0].branch, implemented.publication.commitSha, "the validated commit is the branch tip on the remote when the PR is created");
     assert.equal(implemented.publication.status, "published");
     const pr = all(s.items).find((item) => item.kind === "pr");
     changeMain("other.txt", "other\n");
@@ -1660,6 +1660,7 @@ export const scenarios = {
     (await f.app("model-runtime.ts")).dropModelRuntime();
     touchPr(202); await route();
     const malformed = await run();
+    assert.equal(malformed.reviewers.length, 2);
     for (const reviewer of malformed.reviewers) {
       assert.equal(reviewer.error.name, "TypeError");
       assert.match(reviewer.error.stack, /processResponsesStream/);
@@ -1672,7 +1673,7 @@ export const scenarios = {
     assert.doesNotMatch(notice().body, /processResponsesStream/);
     assert.equal(notice().id, commentId);
   } },
-  review_retry: { title: "a review whose reviewers all fail transiently is held until due and publishes once after recovery, while a mixed panel stays failed, and a dropped consolidation retries only the consolidation", configure: [(config) => { config.harness.agentRetry.maxRetries = 1; config.workflows.review_pr.retry = { initialDelaySeconds: 60, maxDelaySeconds: 100 }; }], run: async () => {
+  review_retry: { title: "a review whose reviewers all fail transiently is held until due and publishes once after recovery, while a mixed panel stays failed, and a dropped consolidation retries only the consolidation", configure: [(config) => { config.harness.agentRetry.maxRetries = 1; config.harness.drainTimeoutSeconds = 1; config.workflows.review_pr.retry = { initialDelaySeconds: 60, maxDelaySeconds: 100 }; }], run: async () => {
     await implement(2); await route(); f.transient.failures = 4; f.reset(202, "transient");
     let failed = await run(); const task = () => f.row(s.tasks, failed.taskId);
     const delay = () => (Date.parse(task().availableAt) - Date.parse(f.row(s.runs, failed.id).finishedAt)) / 1000;
@@ -1714,20 +1715,25 @@ export const scenarios = {
     // Interrupted panel review (retryOfRunId=null after crash/drain) also reuses completed reviewers on the same revision.
     await implement(7); await route();
     const pr7 = f.prs.find((pr) => pr.number === 207);
-    const interruptedClaim = tasks.claimTask();
-    db.update(s.runs).set({
-      stage: "agent", mainSha: git(resolve("remote.git"), "rev-parse", "main"), headSha: pr7.head.sha,
-      context: { revision: (await f.app("observation.ts")).observe(await (new (await f.app("github.ts")).GitHubRepository(f.config.github.repository)).fetchItemContext("pr", 207)).revision, baseBranch: "main", commentRevisions: [], headSha: pr7.head.sha },
-      reviewers: [partial.reviewers[0], interruptedClaim.run.reviewers[1]],
-    }).where(eq(s.runs.id, interruptedClaim.run.id)).run();
-    tasks.interruptRun(interruptedClaim.run.id);
+    f.reset(207, "reviewer-stall");
+    const earlier = new Set(all(s.runs).map((candidate) => candidate.id));
+    const stop = new AbortController(), inflight = f.runNextTask(stop.signal);
+    const completedReviewer = () => all(s.runs).find((candidate) => !earlier.has(candidate.id) && candidate.reviewers[0]?.result?.outcome === "complete");
+    for (let waited = 0; !completedReviewer() && waited < 1200; waited++) await new Promise((done) => setTimeout(done, 25));
+    const interruptedRun = completedReviewer(); assert.ok(interruptedRun, "the first reviewer persisted its own result while the second was still running");
+    const persisted = interruptedRun.reviewers[0];
+    stop.abort(); const interrupted = await inflight;
+    assert.equal(interrupted.id, interruptedRun.id); assert.equal(interrupted.error.code, "RUN_INTERRUPTED");
+    assert.equal(f.row(s.tasks, interrupted.taskId).status, "queued");
+    assert.equal(interrupted.reviewers[1].result, undefined);
     const beforeInterruptedReuse = f.requests.length;
     f.reset(207, "normal");
     const resumedPanel = await success();
     assert.equal(resumedPanel.retryOfRunId, null);
     const resumedModels = f.requests.slice(beforeInterruptedReuse).filter((r) => !r.consolidating).map((r) => r.request.model);
     assert.ok(resumedModels.length > 0 && resumedModels.every((model) => model === resumedPanel.reviewers[1].model), "interrupted panel review reuses completed reviewer without retryOfRunId");
-    assert.ok(all(s.events).some((event) => event.type === "run.reviewers_reused" && event.runId === resumedPanel.id && event.data.fromRunId === interruptedClaim.run.id));
+    assert.deepEqual(resumedPanel.reviewers[0], persisted, "the interrupted run's own persisted reviewer row is reused exactly");
+    assert.ok(all(s.events).some((event) => event.type === "run.reviewers_reused" && event.runId === resumedPanel.id && event.data.fromRunId === interruptedRun.id));
     // Active in-flight PR review supersession: a new PR head aborts the running review immediately without a failure notice, while unrelated main pushes and comment-only edits do not.
     pr7.head.sha = pushFile(pr7.head.ref, "src/supersede-1.ts", "export const s = 1;\n");
     await route();
@@ -2787,7 +2793,7 @@ fi
     }
     assert.equal(outbound(), ""); assert.equal(f.requests.length, modelRequests);
   } },
-  recovery: { title: "recover releases an abandoned claim as an interruption without rewriting the saved result, and an interrupted commit review is recovered and retried with exactly one root and one reply", configure: [configureCommitSource], run: async () => {
+  recovery: { title: "recover releases an abandoned claim as an interruption without rewriting the saved result, and an interrupted commit review is recovered and retried with exactly one root and one reply", configure: [configureCommitSource, (config) => { config.harness.drainTimeoutSeconds = 1; }], run: async () => {
     await commitReview("restart");
     f.addIssue(1); f.enqueue(1); const claim = tasks.claimTask();
     db.update(s.runs).set({ stage: "publishing", result: { text: "Saved", ready: false, paths: [], outcome: "complete" }, publication: { status: "pending", commentId: 123 } }).where(eq(s.runs.id, claim.run.id)).run();
@@ -2848,14 +2854,18 @@ fi
     assert.equal(readFileSync(kept.path + "/keep.txt", "utf8"), "preserve\n", "retained workspace preserves source/git recovery files");
 
     // Closing an issue with no open linked PR cleans up its workspace
-    f.addIssue(4, ["scrat"]); f.reset(4, "no-change"); f.enqueue(4, "implement");
+    f.addIssue(4, ["scrat"]); f.reset(4, "no-change"); f.faults.cleanup.add(4); f.enqueue(4, "implement");
     const closedIssueRun = await success();
     const issueWs = f.row(s.workspaces, closedIssueRun.workspaceId);
-    if (!issueWs.removedAt) {
-      f.issues.get(4).state = "closed";
-      await route();
-      assert.ok(f.row(s.workspaces, closedIssueRun.workspaceId).removedAt, "closing an issue without an open PR removes its workspace");
-    }
+    assert.equal(issueWs.removedAt, null, "a no-change implementation whose cleanup failed keeps its workspace until the issue closes");
+    assert.ok(existsSync(issueWs.path), "the attached workspace directory exists before the issue closes");
+    assert.equal(git(issueWs.path, "rev-parse", "--is-inside-work-tree"), "true");
+    git(issueWs.path, "reset", "--hard", issueWs.baseSha);
+    f.enqueue(4, "review_issue");
+    f.issues.get(4).state = "closed";
+    await route();
+    assert.ok(f.row(s.workspaces, closedIssueRun.workspaceId).removedAt, "closing an issue without an open PR removes its workspace");
+    assert.equal(existsSync(issueWs.path), false, "closing an issue without an open PR deletes the workspace directory");
   } },
   sync_missing_item: { title: "a deleted open item is marked closed and its failed read does not stop routing for the others", run: async () => {
     f.addIssue(1); f.addIssue(2); await route();
@@ -6326,25 +6336,25 @@ fi
       failD1 = false;
 
       // Test F5-01 Trigger 1 (-----END straddling limit), Trigger 2 (completed PEM before limit with non-newline tail), and R5-02 (unbroken line opaque secret straddling limit)
-      const { copyRedactedFile } = await f.app("d1.ts");
+      const copyThroughArtifact = (sourceArtifactPath, artifactPath) => distillCommandOutput({ rawOutput: "x".repeat(5000), command: "pnpm test", artifactPath, sourceArtifactPath, minChars: 400, maxChars: 2200 });
       const pemEndLimit = 256 * 1024 - 8192;
       const pemEndPos = pem.indexOf("-----END ");
       const trig1Src = resolve(ctxDir, "pem-end-straddle.log");
       const trig1Dst = resolve(ctxDir, "pem-end-straddle.out.log");
       writeFileSync(trig1Src, "a".repeat(pemEndLimit - pemEndPos - 10) + pem + "\n" + "z".repeat(12000));
-      await copyRedactedFile(trig1Src, trig1Dst, 1024 * 1024);
+      assert.equal((await copyThroughArtifact(trig1Src, trig1Dst)).artifactPath, trig1Dst);
       assert.ok(!readFileSync(trig1Dst, "utf8").includes("SECRETKEYLINE"), "PEM with -----END straddling limit is redacted");
 
       const trig2Src = resolve(ctxDir, "pem-before-limit.log");
       const trig2Dst = resolve(ctxDir, "pem-before-limit.out.log");
       writeFileSync(trig2Src, "a".repeat(pemEndLimit - pem.length - 50) + pem + "json_tail".repeat(20) + "\n" + "z".repeat(12000));
-      await copyRedactedFile(trig2Src, trig2Dst, 1024 * 1024);
+      assert.equal((await copyThroughArtifact(trig2Src, trig2Dst)).artifactPath, trig2Dst);
       assert.ok(!readFileSync(trig2Dst, "utf8").includes("SECRETKEYLINE"), "PEM ending before limit with non-newline suffix is redacted");
 
       const unbrokenSrc = resolve(ctxDir, "unbroken-secret.log");
       const unbrokenDst = resolve(ctxDir, "unbroken-secret.out.log");
       writeFileSync(unbrokenSrc, "x".repeat(pemEndLimit - 12) + "d1-secret-token-value-99999" + "y".repeat(20000));
-      await copyRedactedFile(unbrokenSrc, unbrokenDst, 1024 * 1024);
+      assert.equal((await copyThroughArtifact(unbrokenSrc, unbrokenDst)).artifactPath, unbrokenDst);
       assert.ok(!readFileSync(unbrokenDst, "utf8").includes("d1-secret-token-value-99999"), "opaque secret straddling cut inside unbroken 270KiB line is redacted");
 
       // Mid-size d1 inflation rejection must not leave an orphan artifact file
@@ -6357,9 +6367,13 @@ fi
       // If persistArtifact fails and falls back to existingArtifactPath, label stays "full output" even with partialSource
       const badDirArtifact = resolve(ctxDir, "missing-dir/bash.log");
       const existingFull = resolve(ctxDir, "existing-full.log");
+      writeFileSync(existingFull, `${noisyLog}\nFALLBACK_SENTINEL_LINE ${"mid ".repeat(10)}\n${noisyLog}\n`);
       const fbLabelRes = await distillCommandOutput({ rawOutput: noisyLog, command: "pnpm test", artifactPath: badDirArtifact, existingArtifactPath: existingFull, partialSource: true, minChars: 400, maxChars: 2200 });
       assert.equal(fbLabelRes.artifactPath, existingFull);
       assert.match(fbLabelRes.text, /full output:.*existing-full\.log/);
+      const advertised = /full output: (\S+\.log)/.exec(fbLabelRes.text)?.[1];
+      assert.equal(advertised, existingFull);
+      assert.match(readFileSync(advertised, "utf8"), /FALLBACK_SENTINEL_LINE/, "the advertised fallback file holds the full output");
       assert.doesNotMatch(fbLabelRes.text, /partial head\+tail/);
 
       // 35 KB page with detail near the tail proves priority wave packing never drops pinned tail chunks
@@ -7136,28 +7150,31 @@ fi
       db.update(s.tasks).set({ status: "cancelled" }).where(eq(s.tasks.id, serialA.id)).run();
       db.update(s.tasks).set({ status: "cancelled" }).where(eq(s.tasks.id, serialB.id)).run();
 
+      changeMain("workflow-canary.txt", "workflow-canary-7f3a91\n");
       f.reset(0, "normal");
       f.script = [
-        { name: "read", args: { path: "src/app.ts" } },
+        { name: "read", args: { path: "workflow-canary.txt" } },
         "Inspected src/app.ts successfully.\nSCRAT_STATUS: complete",
       ];
       const skillTask = tasks.enqueueWorkflowRun("skill-only", { input: { note: "hello" } });
       const skillRun = await f.runNextTask(undefined, skillTask.id);
       assert.ok(skillRun && !skillRun.error, `skill-only workflow failed: ${skillRun?.error?.message}`);
+      assert.deepEqual(f.requests.at(-1).request.messages.filter((m) => m.role === "tool").map((m) => m.content), ["workflow-canary-7f3a91\n"]);
       assert.match(skillRun.result.text, /Inspected src\/app\.ts/);
       assert.equal(skillRun.publication.status, "not_needed");
 
       f.reset(0, "normal");
       const reqBeforeNoWs = f.requests.length;
       f.script = [
-        { name: "read", args: { path: "src/app.ts" } },
+        { name: "read", args: { path: "workflow-canary.txt" } },
         "No repo access confirmed.\nSCRAT_STATUS: complete",
       ];
       const noWsTask = tasks.enqueueWorkflowRun("no-workspace");
       const noWsRun = await f.runNextTask(undefined, noWsTask.id);
       assert.ok(noWsRun && !noWsRun.error, noWsRun?.error?.message);
       const noWsToolOutput = f.requests.slice(reqBeforeNoWs).at(-1).request.messages.filter((m) => m.role === "tool").map((m) => String(m.content)).join("\n");
-      assert.doesNotMatch(noWsToolOutput, /export const value = 1/, "skill-only workflow without workspace:read must not see repositoryPath");
+      assert.match(noWsToolOutput, /^Path is outside the workspace: .*workflow-canary\.txt$/, "skill-only workflow without workspace:read must be refused with the outside-workspace error");
+      assert.doesNotMatch(noWsToolOutput, /workflow-canary-7f3a91/, "skill-only workflow without workspace:read must not see repositoryPath");
 
       branchOff("merged-fix", "src/app.ts", "export const value = 42;\n");
       const oldClosed = new Date().toISOString();
@@ -7828,8 +7845,11 @@ export const chromium = {
       const [navigationPath] = navigationPaths; assert.ok(navigationPath);
       const navigation = readFileSync(navigationPath, "utf8");
       assert.match(navigation, /Advisory d1 navigation shortlist — all changed files and full raw diffs remain authoritative/);
-      assert.ok(navigation.indexOf("`src/auth.ts` — score 0.95") < navigation.indexOf("`src/session.ts` — score 0.81"), "focus files are ranked highest first");
-      assert.match(navigation, /`src\/app\.ts` — score 0\.42, \+1\/-1/);
+      assert.deepEqual(navigation.split("\n").filter((line) => /^\d+\. /.test(line)), [
+        "1. `src/auth.ts` — score 0.95, +1/-0",
+        "2. `src/session.ts` — score 0.81, +1/-0",
+        "3. `src/app.ts` — score 0.42, +1/-1",
+      ], "focus files are ranked highest first, exactly");
       assert.doesNotMatch(navigation, /docs\/notes\.md/, "files below scoreThreshold are dropped");
       assert.match(navigation, /- #77\n/); assert.doesNotMatch(navigation, /#999/, "low-confidence extractions are dropped");
       assert.match(navigation, /Sessions refresh without logging the user out\./);

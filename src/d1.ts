@@ -191,8 +191,7 @@ async function writeAll(handle: Awaited<ReturnType<typeof open>>, buf: Buffer) {
   }
 }
 
-/** @public */
-export async function copyRedactedFile(srcPath: string, destPath: string, maxBytes: number): Promise<{ path: string; truncated: boolean } | undefined> {
+async function copyRedactedFile(srcPath: string, destPath: string, maxBytes: number): Promise<{ path: string; truncated: boolean } | undefined> {
   const src = await open(srcPath, "r").catch(() => undefined);
   if (!src) return undefined;
   const dst = await open(destPath, "w", 0o600).catch(() => undefined);

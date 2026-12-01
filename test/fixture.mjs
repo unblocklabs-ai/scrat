@@ -313,7 +313,7 @@ export async function fixture(scenario, spec) {
       + (verdict ? `\nSCRAT_VERDICT: ${verdict}` : "")
       + (mode === "no-status" || (fumble && mode === "format-once" && !review) ? "" : mode === "bare-status" ? "\ncomplete" : `\nSCRAT_STATUS: ${outcome}`);
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: "call_" + requests.length, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { role: "assistant", content: scriptedReply ?? output };
-    if (mode === "stall") {
+    if (mode === "stall" || (mode === "reviewer-stall" && request.model.includes("deepseek"))) {
       await new Promise((done) => { const timer = setTimeout(done, 60_000); res.on("close", () => { clearTimeout(timer); done(); }); });
       if (res.destroyed) return;
     }
@@ -538,7 +538,7 @@ export async function fixture(scenario, spec) {
       if (!can("pull_requests") || !["read", "write"].includes(tokens.get(credential)?.contents)) {
         return reply({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "not all refs are readable" }] }, 422);
       }
-      const n = Number(body.body.match(/Closes #(\d+)/)[1]); writes.push({ type: "pr", number: n });
+      const n = Number(body.body.match(/Closes #(\d+)/)[1]); writes.push({ type: "pr", number: n, head: body.head });
       const pr = githubItem("pr", 200 + n, { node_id: "PR_" + n, title: body.title, body: body.body, updated_at: "2026-10-19T01:00:00Z", user: { login: config.github.botLogin }, head: { ref: body.head, sha: git(resolve("remote.git"), "rev-parse", body.head), repo: { full_name: "fixture/project" } }, base: { ref: "main", repo: { full_name: "fixture/project" } } });
       prs.push(pr); git(resolve("remote.git"), "update-ref", `refs/pull/${pr.number}/head`, pr.head.sha);
       return lostResponse(faults.pr, n, "Lost PR response", pr);

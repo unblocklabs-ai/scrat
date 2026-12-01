@@ -18,11 +18,18 @@ assert.ok(Number.isInteger(index) && index >= 0 && index < count);
 const weights = JSON.parse(readFileSync(new URL("./durations.json", import.meta.url)));
 const fallback = Math.max(1, ...Object.values(weights));
 const weight = (key) => weights[key] ?? fallback;
-const bins = Array.from({ length: count }, () => ({ keys: [], weight: 0 }));
+const bins = Array.from({ length: count }, () => ({ keys: [], weight: 0, docker: false, sandbox: false }));
 for (const key of inventory.toSorted((a, b) => weight(b) - weight(a))) {
-  const bin = bins.reduce((a, b) => a.weight <= b.weight ? a : b);
+  const needsDocker = Boolean(scenarios[key].needsDocker);
+  const needsSandbox = Boolean(scenarios[key].needsSandbox);
+  const effective = (bin) => bin.weight
+    + (needsDocker && bin.sandbox ? 30_000 : 0)
+    + (needsSandbox && bin.docker ? 30_000 : 0);
+  const bin = bins.reduce((a, b) => effective(a) <= effective(b) ? a : b);
   bin.keys.push(key);
   bin.weight += weight(key);
+  if (needsDocker) bin.docker = true;
+  if (needsSandbox) bin.sandbox = true;
 }
 const expected = bins[index].keys;
 assert.deepEqual(bins.flatMap((bin) => bin.keys).toSorted(), inventory.toSorted(), "partition lost or duplicated a scenario");

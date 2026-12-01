@@ -126,6 +126,7 @@ jobs:
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+          save-always: true
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
       - run: node scripts/ci/shard.mjs prepare "$MODE" "$INDEX" "$COUNT"
@@ -140,18 +141,30 @@ jobs:
             tar xzf rg.tgz --strip-components=1 -C "$RUNNER_TEMP/bin" ripgrep-14.1.1-x86_64-unknown-linux-musl/rg
             echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           fi
+      - id: bwrap-cache
+        if: env.SCRAT_NEEDS_SANDBOX == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bwrap-debs
+          key: bwrap-deb-ubuntu2404-${{ runner.arch }}
+          save-always: true
       - id: corepack-cache
         if: env.SCRAT_NEEDS_SANDBOX == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/node/corepack
           key: corepack-pnpm-11.7.0-${{ runner.os }}-${{ runner.arch }}
+          save-always: true
       - if: env.SCRAT_NEEDS_SANDBOX == 'true'
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           if ! test -x /usr/bin/bwrap; then
-            sudo apt-get update -qq -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-"
-            sudo apt-get install -y --no-install-recommends bubblewrap
+            mkdir -p "$RUNNER_TEMP/bwrap-debs"
+            if ! ls "$RUNNER_TEMP"/bwrap-debs/*.deb >/dev/null 2>&1; then
+              sudo apt-get update -qq -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-"
+              (cd "$RUNNER_TEMP/bwrap-debs" && apt-get download bubblewrap)
+            fi
+            sudo dpkg -i "$RUNNER_TEMP"/bwrap-debs/*.deb
           fi
       - if: env.SCRAT_NEEDS_SANDBOX == 'true' && steps.corepack-cache.outputs.cache-hit != 'true'
         run: npm exec --yes --package=corepack@0.36.0 -- corepack prepare pnpm@11.7.0 --activate
@@ -172,6 +185,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/postgres-16-alpine.tar
           key: docker-postgres-16-alpine-${{ runner.os }}-${{ runner.arch }}
+          save-always: true
       - if: env.SCRAT_NEEDS_DOCKER == 'true'
         run: |
           docker info > /dev/null

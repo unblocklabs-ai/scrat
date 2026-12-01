@@ -3040,6 +3040,12 @@ fi
     assert.equal(labels204(), 1, "Still low at the cap");
     touchPr(204); await route(); f.reset(204, "normal"); assert.equal((await success()).result.grade, "B"); await route();
     assert.equal(labels204(), 0, "A better grade removes the label"); assert.equal(count(204), 0, "Reaching B resets the repair budget");
+  } },
+  self_repair_guards: { title: "pending human feedback, queued reviews, newer assessments, and moved heads cancel or refuse stale self-repairs without spending cap slots", configure: [configureValidation], run: async () => {
+    const prItem = (n) => all(s.items).find((i) => i.kind === "pr" && i.payload.number === n);
+    const repairs = (n) => all(s.tasks).filter((t) => t.subjectId === prItem(n).id && t.action === "address_review");
+    const count = (n) => db.$client.prepare("select self_repair_count as c from items where id = ?").get(prItem(n).id).c;
+    const review = async (n, mode) => { f.reset(n, mode); await route(); return success(); };
     await implement(5);
     f.comments.set(205, [humanComment(205, 9100, "Please rename it", "2026-10-19T01:00:00Z")]);
     assert.equal((await review(205, "grade-C")).result.grade, "C"); await route();
@@ -7611,7 +7617,7 @@ fi
     },
   },
   workflow_repo_sync_locks: {
-    title: "workflow sync enforces lock ownership, recovers dead locks, retains the live daemon checkout across generations, and times out hanging validation",
+    title: "workflow sync enforces lock ownership, recovers dead locks, and retains the live daemon checkout across generations",
     run: async () => {
       const { first, pointer, checkout, ok, reject, pin, workflow, save, client } = workflowRepositoryFixture();
       pin(first);
@@ -7640,13 +7646,21 @@ fi
       assert.equal(realpathSync(pointer), realpathSync(checkout(third)));
       assert.equal(existsSync(checkout(second)), true);
       assert.equal(existsSync(checkout(first)), true, "retention protects the live daemon's checkout after two syncs");
-
+    },
+  },
+  workflow_repo_sync_timeout: {
+    title: "workflow sync times out hanging validation without changing current or leaving a stale lock",
+    run: async () => {
+      const { first, pointer, checkout, ok, reject, pin, save, client } = workflowRepositoryFixture();
+      pin(first);
+      ok("sync");
+      const lock = resolve("data/workflows-repo/sync.lock");
       const script = resolve(client, "review_issue/run.ts");
       writeFileSync(script, readFileSync(script, "utf8") + 'import { writeFileSync } from "node:fs";\nwriteFileSync("validation-started", "");\nawait new Promise((resolve) => setTimeout(resolve, 60_000));\n');
       pin(save("Hanging validation"), {}, { checkTimeoutSeconds: 2 });
       assert.match(reject("sync"), /validation timed out after 2s; current was not changed/);
       assert.equal(existsSync("validation-started"), true);
-      assert.equal(realpathSync(pointer), realpathSync(checkout(third)));
+      assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
       assert.equal(existsSync(lock), false);
     },
   },

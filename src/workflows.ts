@@ -479,7 +479,7 @@ export function readWorkflowRepo(value: unknown, harness: unknown) {
   return { url, ref: ref.toLowerCase(), layers, keepCheckouts, checkTimeoutSeconds };
 }
 
-export function readWorkflows(root: string, layers?: readonly WorkflowLayer[] | string | null): WorkflowDefinition[] {
+export function readWorkflows(root: string, layers: readonly WorkflowLayer[] = []): WorkflowDefinition[] {
   const loaded = new Map<string, WorkflowDefinition>();
   const scan = ({ dir, origin, strict, local }: WorkflowLayer) => {
     if (!existsSync(dir)) {
@@ -499,11 +499,7 @@ export function readWorkflows(root: string, layers?: readonly WorkflowLayer[] | 
     }
   };
   scan({ dir: resolve(root, "workflows"), origin: "builtin", strict: false, local: false });
-  if (typeof layers === "string") {
-    if (layers) scan({ dir: layers, origin: "directory", strict: false, local: true });
-  } else {
-    for (const layer of layers ?? []) scan(layer);
-  }
+  for (const layer of layers) scan(layer);
   return [...loaded.values()];
 }
 

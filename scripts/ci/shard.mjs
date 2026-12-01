@@ -7,7 +7,7 @@ const [command, mode, indexText, countText] = process.argv.slice(2);
 const index = Number(indexText), count = Number(countText);
 assert.ok(mode === "full" || mode === "readme", "unknown selection mode");
 assert.ok(mode === "full" || process.env.GITHUB_EVENT_NAME === "pull_request", "only PR feedback may narrow coverage");
-const inventory = mode === "full" ? Object.keys(scenarios) : ["run_sequence"];
+const inventory = mode === "full" ? Object.keys(scenarios) : ["wakeup"];
 assert.ok(inventory.every((key) => Object.hasOwn(scenarios, key)));
 assert.ok(Number.isInteger(count) && count >= 1 && count <= inventory.length);
 assert.equal(count, mode === "full" ? 16 : 1, "incomplete CI matrix");

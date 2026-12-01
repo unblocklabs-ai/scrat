@@ -68,7 +68,7 @@ Same base, dependencies, flags and 117 project files; one clean measurement per 
 
 | Candidate | Wall | Decision and evidence |
 |---|---:|---|
-| TypeScript 5.9.3 | 8.186s | Keep as the required compiler. |
+| TypeScript 5.9.3 | 8.186s | Replaced by stable 7.0.2 as the required compiler (see below). |
 | Native preview 7.0.0-dev.20260707.2 / stable TS 7.0.2 | 3.355s / 3.511s | Both pass clean and report the same intentional TS2322, TS18048 and TS1294 errors. Native enumerates 2,161 files vs 2,169; the difference is eight byte-identical duplicate Octokit declaration entry points. No project file or probed diagnostic missed. Not proof of universal parity; prefer stable for an optional shadow check. |
 | Same tsc, incremental | 19.464s cold / 9.111s warm | Changed input still produced all three diagnostics (5.592s). No demonstrated win over canonical tsc in this sample. |
 | Node Knip 6.42.1 / Bun-backed Knip | 2.313s / 1.762s | Node passed and caught an injected unused file and export. Bun falsely reported `undici` unused despite runtime imports in `src/d1.ts` and `src/scoped-tools.ts`. Keep Node. |
@@ -118,13 +118,31 @@ Use `SCRAT_TEST_CONCURRENCY=10 npm test` when this Mac is yours to occupy. Keep 
 
 At four workers, eight scenarios still exceed 20s: workflow checkout recovery (55.315s), workflow resolution (48.737s), repair escalation (38.350s), self repair (31.972s), stale-branch recovery (28.554s), obsolete-PR autoclose (23.000s), validation guards (21.716s), review retry (20.527s). Sharding cannot shorten an individual case. Next split the independent invalid-config matrix from valid overlay resolution; preserve the ordered checkout/rollback and publication/retry histories. Do not multiply setup or remove elapsed-time assertions just to satisfy a threshold.
 
+## Test-audit cleanup and TypeScript 7
+
+Same Mac, Node 25.9.0, four workers, shared machine at one-minute load 6–11. Base `de3e064` (TS 5.9.3) against the three follow-up commits. Six duplicated scenarios were folded into their owners (138 → 132 IDs, 127 runnable here), seven false-green checks were repaired, and the compiler moved to `typescript@7.0.2`. Its `bin/tsc` is still a Node launcher for the native binary, so the workflow compiler's `execFile(process.execPath, [tsc, ...])` is unchanged; the grouped-diagnostic controls in `workflow_repo_sync` pass with it.
+
+| Measure | Before | After |
+|---|--:|--:|
+| `npm run typecheck` | 5.528s p50 (5.254s in the full run) | **1.26s** p50, 1.24–1.28s over 5 runs |
+| `npm run knip` | 0.664s p50 | 0.98s p50 (same tool; load noise) |
+| Full suite, registration order | 259.471s tests / 265.537s with static | **219.14s**, 127 pass, 0 fail, 5 platform skips |
+| Full suite, seed 20261130 | 262.802s | **216.87s**, 127 pass, 0 fail, 5 platform skips |
+| Scenario p50 / p95 | 4.953s / 21.716s | 4.342s / 18.551s |
+| Longest scenario | 55.315s (workflow checkout recovery) | 31.4s (`repair_escalation`) |
+| Clean `npm ci --prefer-offline` | 5.454s | 4.07s (only the host's native compiler package installs) |
+
+Six scenarios still exceed 20s in the suite: `repair_escalation` 31.4s, `self_repair` 29.1s, `workflow_repo_sync` 29.0s, `stale_branch_scrat` 24.5s, `workflow_repo_resolution` 21.8s, `obsolete_pr_autoclose` 20.1s. Run alone they take 29.3s, 27.1s, 26.9s and 19.8s for repair escalation, self repair, checkout recovery and resolution. Resolution's invalid-pin matrix now uses 10 CLI processes instead of 18 and is under 25s, so it was not split. Checkout recovery's rejections each assert rollback to the first checkout, and pruning is observed after the next valid sync, so splitting it would break the ordered history it protects.
+
+`scripts/ci/durations.json` is the mean of the two full runs for all 127 runnable IDs. The five Linux-only IDs keep the highest-weight fallback until a hosted sample exists. All 16 bins sum to 59.9–61.1 scenario-seconds and partition all 132 IDs exactly. The README shard (`wakeup`) took 2.8s of test work. The heaviest local shard took **32.5s**, over the 30s test budget, because `repair_escalation` alone takes about 31s. That scenario is the next target.
+
 ## Install and hosted design
 
 Local public GitHub blobless clone (depth 2): **0.685s**. Isolated `npm ci --prefer-offline`: **5.454s** with an empty npm cache, **5.331s** using the populated cache in another empty install directory. Both executed postinstall, including the locked Pi patch. Keep the reproducible install; the whole warm install costs about five seconds here. An installed-tree cache has to beat that including transfer and extraction. Hosted Node provisioning, cache transfer, Docker image pulls and queue delays were not part of those numbers.
 
-The workflow runs canonical tsc, canonical Knip and additive Actionlint in parallel with planning. Only a verified README-only PR gets one scenario. All other PRs, any `ci:full` label, merge groups and main pushes get 16 duration-balanced shards. The manifest is the inventory; weights never select tests. Missing weights get the longest observed duration. Use the push to main to seed the standard npm cache. Only superseded PR feedback is cancelled. Every Linux shard must produce a passed receipt for each assigned ID or the stable `scrat-ci` gate fails. Docker, bubblewrap/pnpm and a systemd user scope are provisioned where needed.
+The workflow runs canonical tsc, canonical Knip and additive Actionlint in parallel with planning. Only a verified README-only PR gets one scenario. All other PRs, any `ci:full` label, merge groups and main pushes get 16 duration-balanced shards. The manifest is the inventory; weights never select tests. Missing weights get the longest observed duration. Setup restores `node_modules` with `actions/cache`, keyed on OS, architecture, the installed Node version, `package-lock.json` and `patches/`. An exact hit skips `npm ci`; a miss runs `npm ci --prefer-offline` and saves the tree. The push to main seeds the cache that PRs read. Only superseded PR feedback is cancelled. Every Linux shard must produce a passed receipt for each assigned ID or the stable `scrat-ci` gate fails. Docker, bubblewrap/pnpm and a systemd user scope are provisioned where needed.
 
-Checked-in guards are strict: each job <35s, checkout/setup <15s, tsc <5s, Knip and workflow lint each <1s, test work <30s. The final gate also reads GitHub's timestamps for this attempt and rejects missing jobs, a queue wait of 5s or more after dependencies are satisfied, and runner time of 35s or more including completed jobs' cleanup. GitHub reports whole seconds. A running gate can measure itself only through its final check. A slow green test therefore makes a **red CI budget verdict**.
+Checked-in guards are strict: each job <35s, checkout/setup <15s, tsc <5s, Knip and workflow lint each <1s, test work <30s. Repository variables `SCRAT_BUDGET_JOB_SECONDS`, `SCRAT_BUDGET_SETUP_SECONDS` and `SCRAT_BUDGET_QUEUE_SECONDS` override the 35/15/5 defaults without a code change; an invalid value fails the check. The final gate also reads GitHub's timestamps for this attempt and rejects missing jobs, a queue wait of 5s or more after dependencies are satisfied, and runner time of 35s or more including completed jobs' cleanup. GitHub reports whole seconds. A running gate can measure itself only through its final check. A slow green test therefore makes a **red CI budget verdict**.
 
 Local CI-path probes:
 

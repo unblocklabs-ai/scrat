@@ -17,6 +17,10 @@ concurrency:
 defaults:
   run:
     shell: bash
+env:
+  SCRAT_BUDGET_JOB_SECONDS: ${{ vars.SCRAT_BUDGET_JOB_SECONDS }}
+  SCRAT_BUDGET_SETUP_SECONDS: ${{ vars.SCRAT_BUDGET_SETUP_SECONDS }}
+  SCRAT_BUDGET_QUEUE_SECONDS: ${{ vars.SCRAT_BUDGET_QUEUE_SECONDS }}
 
 jobs:
   plan:
@@ -77,11 +81,17 @@ jobs:
         with:
           filter: blob:none
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - id: node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25.9.0
-          cache: npm
-      - run: npm ci --prefer-offline
+      - id: modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+      - if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline
       - run: |
           echo "SCRAT_JOB_READY=$(date +%s%3N)" >> "$GITHUB_ENV"
           npm run "${{ matrix.check }}"
@@ -107,11 +117,17 @@ jobs:
         with:
           filter: blob:none
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - id: node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25.9.0
-          cache: npm
-      - run: npm ci --prefer-offline
+      - id: modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+      - if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline
       - run: node scripts/ci/shard.mjs prepare "$MODE" "$INDEX" "$COUNT"
       - if: env.SCRAT_NEEDS_SANDBOX == 'true'
         run: |

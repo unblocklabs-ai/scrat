@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const { MODE, SCRAT_ATTEMPT_START, GITHUB_RUN_ATTEMPT } = process.env;
+const seconds = (name, fallback) => {
+  const text = process.env[name];
+  const value = text ? Number(text) : fallback;
+  assert.ok(Number.isFinite(value) && value > 0, `Invalid ${name}: ${text}`);
+  return value;
+};
+const queueLimit = seconds("SCRAT_BUDGET_QUEUE_SECONDS", 5) * 1000, jobLimit = seconds("SCRAT_BUDGET_JOB_SECONDS", 35) * 1000;
 assert.ok(MODE === "full" || MODE === "readme", "missing selection");
 const names = ["plan", "workflow-lint", "typecheck", "knip", ...Array.from({ length: MODE === "full" ? 16 : 1 }, (_, i) => `test-${i}`), "scrat-ci"];
 const rows = JSON.parse(readFileSync(0, "utf8")).flatMap((page) => page.jobs);
@@ -28,5 +35,5 @@ for (const job of rows) {
   assert.ok(created >= root && started >= created && wait >= 0 && elapsed >= 0, "out-of-order Actions timing: " + job.name);
   console.log(`${job.name}: ${wait / 1000}s eligible to start, ${elapsed / 1000}s on runner${gate ? " (through this check)" : ""}`);
   // The API reports whole seconds; compare its recorded deltas, not implied millisecond precision.
-  if (wait >= 5_000 || elapsed >= 35_000) process.exitCode = 1;
+  if (wait >= queueLimit || elapsed >= jobLimit) process.exitCode = 1;
 }

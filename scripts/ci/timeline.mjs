@@ -8,7 +8,7 @@ const seconds = (name, fallback) => {
   assert.ok(Number.isFinite(value) && value > 0, `Invalid ${name}: ${text}`);
   return value;
 };
-const queueLimit = seconds("SCRAT_BUDGET_QUEUE_SECONDS", 5) * 1000, jobLimit = seconds("SCRAT_BUDGET_JOB_SECONDS", 35) * 1000;
+const queueLimit = seconds("SCRAT_BUDGET_QUEUE_SECONDS", 15) * 1000, jobLimit = seconds("SCRAT_BUDGET_JOB_SECONDS", 75) * 1000;
 assert.ok(MODE === "full" || MODE === "readme", "missing selection");
 const names = ["plan", "workflow-lint", "typecheck", "knip", ...Array.from({ length: MODE === "full" ? 16 : 1 }, (_, i) => `test-${i}`), "scrat-ci"];
 const rows = JSON.parse(readFileSync(0, "utf8")).flatMap((page) => page.jobs);

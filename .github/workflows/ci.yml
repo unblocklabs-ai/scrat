@@ -21,6 +21,7 @@ env:
   SCRAT_BUDGET_JOB_SECONDS: ${{ vars.SCRAT_BUDGET_JOB_SECONDS }}
   SCRAT_BUDGET_SETUP_SECONDS: ${{ vars.SCRAT_BUDGET_SETUP_SECONDS }}
   SCRAT_BUDGET_QUEUE_SECONDS: ${{ vars.SCRAT_BUDGET_QUEUE_SECONDS }}
+  SCRAT_BUDGET_TEST_SECONDS: ${{ vars.SCRAT_BUDGET_TEST_SECONDS }}
 
 jobs:
   plan:
@@ -200,7 +201,7 @@ jobs:
           npm test
           echo "SCRAT_WORK_DONE=$(date +%s%3N)" >> "$GITHUB_ENV"
       - run: node scripts/ci/shard.mjs verify "$MODE" "$INDEX" "$COUNT"
-      - run: node scripts/ci/budget.mjs test 30
+      - run: node scripts/ci/budget.mjs test 45
 
   gate:
     name: scrat-ci

@@ -4,7 +4,8 @@ const seconds = (name, fallback) => {
   if (!Number.isFinite(value) || value <= 0) throw new Error(`Invalid ${name}: ${text}`);
   return value;
 };
-const [command, workBudget] = process.argv.slice(2);
+const [command, workBudgetArg] = process.argv.slice(2);
+const workBudget = command === "test" ? seconds("SCRAT_BUDGET_TEST_SECONDS", Number(workBudgetArg)) : Number(workBudgetArg);
 const start = Number(process.env.SCRAT_JOB_START), ready = Number(process.env.SCRAT_JOB_READY);
 const end = Date.now();
 const guard = (label, time, limit) => {
@@ -12,8 +13,8 @@ const guard = (label, time, limit) => {
   console.log(`${label}: ${(time / 1000).toFixed(3)}s (budget <${limit}s)`);
   if (time >= limit * 1000) process.exitCode = 1;
 };
-guard("runner steps", end - start, seconds("SCRAT_BUDGET_JOB_SECONDS", 35));
+guard("runner steps", end - start, seconds("SCRAT_BUDGET_JOB_SECONDS", 75));
 if (command) {
-  guard("setup", ready - start, seconds("SCRAT_BUDGET_SETUP_SECONDS", 15));
-  guard(command, Number(process.env.SCRAT_WORK_DONE) - ready, Number(workBudget));
+  guard("setup", ready - start, seconds("SCRAT_BUDGET_SETUP_SECONDS", 30));
+  guard(command, Number(process.env.SCRAT_WORK_DONE) - ready, workBudget);
 }

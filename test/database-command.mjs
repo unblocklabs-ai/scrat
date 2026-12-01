@@ -26,4 +26,6 @@ if (phase === "migrate") {
   appendFileSync(owner, JSON.stringify({ id, rows, url: process.env.DATABASE_URL }) + "\n");
   if (first) { assert.equal(rows, 1); process.kill(process.pid, "SIGKILL"); }
   assert.equal(rows, 0, "Validation-only resume must use a fresh migrated database without rerunning agent inserts");
+} else {
+  throw new Error(`Unknown database command phase: ${phase}`);
 }

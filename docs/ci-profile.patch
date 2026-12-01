@@ -1,0 +1,189 @@
+diff --git a/test/profile.mjs b/test/profile.mjs
+new file mode 100644
+--- /dev/null
++++ b/test/profile.mjs
+@@ -0,0 +1,82 @@
++import { appendFileSync } from "node:fs";
++import { basename } from "node:path";
++import cp from "node:child_process";
++import timers from "node:timers/promises";
++import { syncBuiltinESMExports } from "node:module";
++
++const dispatch = BigInt(process.env.SCRAT_PROFILE_DISPATCH);
++const now = () => Number(process.hrtime.bigint() - dispatch) / 1e6;
++const id = process.argv[2];
++const spans = [], phases = [["spawn_to_preload", 0]], counts = {};
++const timer = globalThis.setTimeout, sleep = timers.setTimeout;
++let phase = "";
++globalThis.scratProfile = {
++  mark(label) { phases.push([label, now()]); phase = label;
++    if (label === "body") appendFileSync(process.env.SCRAT_PROFILE_JSON + ".started", JSON.stringify({id,phases}) + "\n");
++  },
++  count(label) { counts[label] = (counts[label] ?? 0) + 1; },
++};
++scratProfile.mark("module_startup");
++const record = (kind, start) => {
++  const end = now();
++  spans.push([kind, start, end]);
++  scratProfile.count(kind);
++};
++// A timer is counted only if it fires (not when a watchdog is armed then cancelled).
++// Promise timers report scheduling to resolution in this process; callbacks are unmodified.
++globalThis.setTimeout = function (callback, delay, ...args) {
++  if (phase !== "body" || typeof callback !== "function") return timer(callback, delay, ...args);
++  const start = now();
++  return timer(function (...params) {
++    record("timer", start);
++    return callback.apply(this, params);
++  }, delay, ...args);
++};
++Object.defineProperties(globalThis.setTimeout, { [Symbol.for("nodejs.util.promisify.custom")]: { value: timers.setTimeout } });
++timers.setTimeout = function (...args) {
++  if (phase !== "body") return sleep(...args);
++  const start = now(), promise = sleep(...args);
++  promise.then(() => record("timer", start), () => {});
++  return promise;
++};
++// Preserve execFile's special promisified result and returned ChildProcess.
++const childSpawn = cp.ChildProcess.prototype.spawn;
++cp.ChildProcess.prototype.spawn = function (options) {
++  if (phase !== "body" || basename(options.file) !== "git") return childSpawn.call(this, options);
++  const start = now();
++  const result = childSpawn.call(this, options);
++  this.once("close", () => record("git", start));
++  return result;
++};
++for (const key of ["execFileSync", "spawnSync"]) {
++  const original = cp[key];
++  cp[key] = function (file, ...args) {
++    if (phase !== "body" || basename(file) !== "git") return original.call(this, file, ...args);
++    const start = now();
++    try { return original.call(this, file, ...args); } finally { record("git", start); }
++  };
++}
++syncBuiltinESMExports();
++
++process.on("exit", (status) => {
++  const finish = now();
++  const phasesMs = Object.fromEntries(phases.map(([label, start], i) => [label, (phases[i + 1]?.[1] ?? finish) - start]));
++  const bodyStart = phases.find(([label]) => label === "body")?.[1] ?? finish;
++  const bodyEnd = phases.find(([label]) => label === "close")?.[1] ?? finish;
++  const edges = [];
++  for (const [kind, start, end] of spans) {
++    const a = Math.max(bodyStart, start), b = Math.min(bodyEnd, end);
++    if (b > a) edges.push([a, 1, kind], [b, -1, kind]);
++  }
++  edges.sort(([a],[b]) => a - b);
++  edges.push([bodyEnd, 0, "git"]);
++  const active = { git: 0, timer: 0 }, bodyMs = { gitOnly: 0, timerOnly: 0, both: 0, other: 0 };
++  let last = bodyStart;
++  for (const [time, diff, kind] of edges) {
++    const key = active.git && active.timer ? "both" : active.git ? "gitOnly" : active.timer ? "timerOnly" : "other";
++    bodyMs[key] += time - last;
++    last = time;
++    active[kind] += diff;
++  }
++  appendFileSync(process.env.SCRAT_PROFILE_JSON, JSON.stringify({ id, status, childElapsedMs: finish, phasesMs, bodyMs, counts }) + "\n");
++});
+diff --git a/test/integration.test.mjs b/test/integration.test.mjs
+--- a/test/integration.test.mjs
++++ b/test/integration.test.mjs
+@@ -3,7 +3,7 @@
+ import { execFile } from "node:child_process";
+ import { promisify } from "node:util";
+ import { fileURLToPath } from "node:url";
+-import { existsSync } from "node:fs";
++import { appendFileSync, existsSync } from "node:fs";
+ import { scenarios } from "./scenario.mjs";
+
+ const execute = promisify(execFile);
+@@ -16,13 +16,16 @@
+     if (needsSandbox && (process.platform !== "linux" || !existsSync("/usr/bin/bwrap"))) { t.skip("Linux bubblewrap is required for OS isolation"); return; }
+     if (needsSystemd && (!process.env.XDG_RUNTIME_DIR || !existsSync("/usr/bin/systemd-run") || !existsSync(`${process.env.XDG_RUNTIME_DIR}/bus`))) { t.skip("A systemd user session is required for per-command memory limits"); return; }
+     if (needsDocker && !(await dockerAvailable())) { t.skip("Docker daemon is required for the PostgreSQL integration"); return; }
++    const start = process.hrtime.bigint();
++    let passed = false;
+     try {
+-      const { stdout } = await execute(process.execPath, [fileURLToPath(new URL("scenario.mjs", import.meta.url)), scenario],
+-        { maxBuffer: 4 * 1024 * 1024, timeout: 170_000 });
++      const { stdout } = await execute(process.execPath, ["--import", fileURLToPath(new URL("profile.mjs", import.meta.url)), fileURLToPath(new URL("scenario.mjs", import.meta.url)), scenario],
++        { env: { ...process.env, SCRAT_PROFILE_DISPATCH: String(start) }, maxBuffer: 4 * 1024 * 1024, timeout: 170_000 });
+       assert.match(stdout, /SCENARIO_PASSED/);
++      passed = true;
+     } catch (error) {
+       throw new Error(`${scenario}: ${error.message}\n${error.stderr ?? ""}\n${error.stdout ?? ""}`, { cause: error });
+-    }
++    } finally { appendFileSync(process.env.SCRAT_PROFILE_JSON, JSON.stringify({ id: scenario, passed, parentMs: Number(process.hrtime.bigint() - start) / 1e6 }) + "\n"); }
+   });
+ }
+ });
+diff --git a/test/fixture.mjs b/test/fixture.mjs
+--- a/test/fixture.mjs
++++ b/test/fixture.mjs
+@@ -15,6 +15,7 @@
+   const key = createHash("sha256").update(readFileSync(resolve(repository, "src/schema.ts"))).update(JSON.parse(readFileSync(resolve(kit, "package.json"), "utf8")).version).digest("hex").slice(0, 16);
+   const template = resolve(tmpdir(), `scrat-schema-${key}.sqlite`);
+   if (existsSync(template)) return template;
++  scratProfile.count("schemaBuild");
+   const work = mkdtempSync(resolve(tmpdir(), "scrat-schema-build-"));
+   try {
+     execFileSync(process.execPath, [resolve(kit, "bin.cjs"), "push", "--dialect=sqlite", "--schema=" + resolve(repository, "src/schema.ts"), "--url=./template.sqlite"], { cwd: work, stdio: ["ignore", "pipe", "pipe"] });
+@@ -24,6 +25,7 @@
+ }
+
+ export async function fixture(scenario, spec) {
++  scratProfile.mark("copy");
+   const repository = fileURLToPath(new URL("..", import.meta.url));
+   const root = mkdtempSync(resolve(tmpdir(), "scrat-integration-"));
+   for (const path of ["src", "workflows", "scrat.config.json", "package.json"]) {
+@@ -31,6 +33,7 @@
+   }
+   symlinkSync(resolve(repository, "node_modules"), resolve(root, "app/node_modules"));
+   process.chdir(root);
++  scratProfile.mark("gitSeed");
+   const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+   const pulled = new Map(), frozen = new Set(), forced = new Map();
+   const headOf = (ref) => {
+@@ -48,9 +51,11 @@
+   execFileSync("git", ["--git-dir=" + resolve("remote.git"), "symbolic-ref", "HEAD", "refs/heads/main"]);
+   writeFileSync("gitconfig", `[url "${resolve("remote.git")}"]\n insteadOf = https://github.com/fixture/project.git\n`);
+   process.env.GIT_CONFIG_GLOBAL = resolve("gitconfig");
++  scratProfile.mark("rsa");
+   const patMode = scenario === "pat_auth", pat = "ghp_" + "a1B2c3D4e".repeat(4), user = { login: "Agent-Account", status: 200 }, githubApp = { slug: "scrat-unblock" };
+   if (patMode) delete process.env.GITHUB_APP_PRIVATE_KEY;
+   else process.env.GITHUB_APP_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
++  scratProfile.mark("fixtureConfig");
+   if (patMode || scenario === "isolation") process.env.GITHUB_PAT = pat;
+   const scoped = ["scoped_http", "scoped_github_search", "scoped_browser", "bindings_startup"].includes(scenario);
+   if (scoped) process.env.SCOUT_TOKEN = "scout-" + "k9Xq2LmPz7".repeat(3);
+@@ -343,10 +348,15 @@
+   const { workflows, ...fileSettings } = config;
+   writeFileSync("app/scrat.config.json", JSON.stringify(fileSettings));
+   writeFileSync("app/scrat.local.json", JSON.stringify({ workflows }));
++  scratProfile.mark("schema");
+   mkdirSync("data");
+   copyFileSync(schemaTemplate(repository), "data/scrat.sqlite");
++  scratProfile.mark("dbSchemaImports");
+   const app = async (path) => import(pathToFileURL(resolve("app/src", path)));
+-  const { db } = await app("db.ts"), schema = await app("schema.ts"), tasks = await app("tasks.ts"), { runNextTask } = await app("runner.ts");
++  const { db } = await app("db.ts"), schema = await app("schema.ts");
++  scratProfile.mark("taskRunnerImports");
++  const tasks = await app("tasks.ts"), { runNextTask } = await app("runner.ts");
++  scratProfile.mark("fixtureFinish");
+   const slack = { calls: [], down: false, rateLimitOnce: false, retryAfter: "0", fail: null, reactionFail: null, rejectBlocks: false, sequence: 0 };
+   const originalFetch = globalThis.fetch;
+   globalThis.fetch = async (input, options = {}) => {
+diff --git a/test/scenario.mjs b/test/scenario.mjs
+--- a/test/scenario.mjs
++++ b/test/scenario.mjs
+@@ -7981,8 +7981,9 @@
+   if (!spec) throw new Error("Unknown scenario " + scenario);
+   f = await fixture(scenario, spec);
+   ({ db, schema: s, tasks, git, commit } = f);
++  scratProfile.mark("body");
+   try {
+     await spec.run();
+     console.log("SCENARIO_PASSED " + scenario);
+-  } finally { await f.close(); }
++  } finally { scratProfile.mark("close"); await f.close(); scratProfile.mark("exit"); }
+ }

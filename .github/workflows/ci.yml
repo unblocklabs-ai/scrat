@@ -1,0 +1,243 @@
+name: Scrat CI
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: scrat-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults:
+  run:
+    shell: bash
+env:
+  SCRAT_BUDGET_JOB_SECONDS: ${{ vars.SCRAT_BUDGET_JOB_SECONDS }}
+  SCRAT_BUDGET_SETUP_SECONDS: ${{ vars.SCRAT_BUDGET_SETUP_SECONDS }}
+  SCRAT_BUDGET_QUEUE_SECONDS: ${{ vars.SCRAT_BUDGET_QUEUE_SECONDS }}
+  SCRAT_BUDGET_TEST_SECONDS: ${{ vars.SCRAT_BUDGET_TEST_SECONDS }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      shards: ${{ steps.select.outputs.shards }}
+    steps:
+      - run: echo "SCRAT_JOB_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+      - id: select
+        run: node scripts/ci/plan.mjs
+        env:
+          SCRAT_BASE: ${{ github.event.pull_request.base.sha }}
+          SCRAT_HEAD: ${{ github.event.pull_request.head.sha }}
+          SCRAT_FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      - run: node scripts/ci/budget.mjs
+
+  workflow-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "SCRAT_JOB_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - name: Install actionlint 1.7.12
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o actionlint.tgz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tgz' | sha256sum -c -
+          tar xzf actionlint.tgz actionlint
+      - run: |
+          echo "SCRAT_JOB_READY=$(date +%s%3N)" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/actionlint"
+          echo "SCRAT_WORK_DONE=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - run: node scripts/ci/budget.mjs workflow-lint 1
+
+  static:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { check: typecheck, seconds: 5 }
+          - { check: knip, seconds: 1 }
+    steps:
+      - run: echo "SCRAT_JOB_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - id: node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25.9.0
+      - id: modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+      - if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline
+      - run: |
+          echo "SCRAT_JOB_READY=$(date +%s%3N)" >> "$GITHUB_ENV"
+          npm run "${{ matrix.check }}"
+          echo "SCRAT_WORK_DONE=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - run: node scripts/ci/budget.mjs "${{ matrix.check }}" "${{ matrix.seconds }}"
+
+  test:
+    name: test-${{ matrix.shard }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      INDEX: ${{ strategy.job-index }}
+      COUNT: ${{ strategy.job-total }}
+    steps:
+      - run: echo "SCRAT_JOB_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - id: node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25.9.0
+      - id: modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+          save-always: true
+      - if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline
+      - run: node scripts/ci/shard.mjs prepare "$MODE" "$INDEX" "$COUNT"
+      - name: Install ripgrep 14.1.1
+        if: env.SCRAT_NEEDS_RG == 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-unknown-linux-musl.tar.gz -o rg.tgz
+            echo '4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e  rg.tgz' | sha256sum -c -
+            mkdir -p "$RUNNER_TEMP/bin"
+            tar xzf rg.tgz --strip-components=1 -C "$RUNNER_TEMP/bin" ripgrep-14.1.1-x86_64-unknown-linux-musl/rg
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+      - id: bwrap-cache
+        if: env.SCRAT_NEEDS_SANDBOX == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bwrap-debs
+          key: bwrap-deb-ubuntu2404-${{ runner.arch }}
+          save-always: true
+      - id: corepack-cache
+        if: env.SCRAT_NEEDS_SANDBOX == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/node/corepack
+          key: corepack-pnpm-11.7.0-${{ runner.os }}-${{ runner.arch }}
+          save-always: true
+      - if: env.SCRAT_NEEDS_SANDBOX == 'true'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if ! test -x /usr/bin/bwrap; then
+            mkdir -p "$RUNNER_TEMP/bwrap-debs"
+            if ! ls "$RUNNER_TEMP"/bwrap-debs/*.deb >/dev/null 2>&1; then
+              sudo apt-get update -qq -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-"
+              (cd "$RUNNER_TEMP/bwrap-debs" && apt-get download bubblewrap)
+            fi
+            sudo dpkg -i "$RUNNER_TEMP"/bwrap-debs/*.deb
+          fi
+      - if: env.SCRAT_NEEDS_SANDBOX == 'true' && steps.corepack-cache.outputs.cache-hit != 'true'
+        run: npm exec --yes --package=corepack@0.36.0 -- corepack prepare pnpm@11.7.0 --activate
+      - if: env.SCRAT_NEEDS_SYSTEMD == 'true'
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          test -S "$XDG_RUNTIME_DIR/bus"
+          systemd-run --user --scope --quiet -p MemoryMax=128M -p OOMPolicy=stop -- true
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+      - id: docker-cache
+        if: env.SCRAT_NEEDS_DOCKER == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/postgres-16-alpine.tar
+          key: docker-postgres-16-alpine-${{ runner.os }}-${{ runner.arch }}
+          save-always: true
+      - if: env.SCRAT_NEEDS_DOCKER == 'true'
+        run: |
+          docker info > /dev/null
+          if test -f "$RUNNER_TEMP/postgres-16-alpine.tar"; then
+            docker load -i "$RUNNER_TEMP/postgres-16-alpine.tar"
+          else
+            docker pull postgres:16-alpine
+            docker save postgres:16-alpine -o "$RUNNER_TEMP/postgres-16-alpine.tar"
+          fi
+      - run: |
+          echo "SCRAT_JOB_READY=$(date +%s%3N)" >> "$GITHUB_ENV"
+          npm test
+          echo "SCRAT_WORK_DONE=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - run: node scripts/ci/shard.mjs verify "$MODE" "$INDEX" "$COUNT"
+      - run: node scripts/ci/budget.mjs test 45
+
+  gate:
+    name: scrat-ci
+    needs: [plan, workflow-lint, static, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          LINT: ${{ needs.workflow-lint.result }}
+          STATIC: ${{ needs.static.result }}
+          TEST: ${{ needs.test.result }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: |
+          [[ "$PLAN" = success && "$LINT" = success && "$STATIC" = success && "$TEST" = success && ("$MODE" = full || "$MODE" = readme) ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+      - if: needs.plan.outputs.mode == 'readme'
+        run: bash scripts/ci/verify-readme.sh
+        env:
+          SCRAT_BASE: ${{ github.event.pull_request.base.sha }}
+          SCRAT_HEAD: ${{ github.event.pull_request.head.sha }}
+          SCRAT_FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      - name: Check eligible queue and whole-job budgets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: |
+          attempt="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          export SCRAT_ATTEMPT_START
+          SCRAT_ATTEMPT_START=$(gh api "$attempt" --jq 'if .run_attempt == 1 then .created_at else .run_started_at end')
+          gh api --paginate --slurp "$attempt/jobs?per_page=100" | node scripts/ci/timeline.mjs

@@ -3083,14 +3083,11 @@ fi
     const moved = await run(); assert.equal(moved.taskId, repair9.id); assert.equal(moved.error.message, guarded);
     assert.equal(f.requests.length, calls9); assert.equal(git(resolve("remote.git"), "rev-parse", branch9), head9);
   } },
-  repair_escalation: { title: "a self-repair is critiqued before push and fixed in-session, charges the repair budget once only when it pushes a fix, escalates a needed decision with a label instead of looping, and later rounds see a repair history that skips failed unpushed runs", configure: [configureValidation], run: async () => {
+  repair_self_review: { title: "a self-repair is critiqued before push and fixed in-session, charges the repair budget once only when it pushes a fix, respects selfReview toggles, and keeps ignored scratch files out of the snapshot", configure: [configureValidation], run: async () => {
     const prItem = (n) => all(s.items).find((i) => i.kind === "pr" && i.payload.number === n);
-    const repairs = (n) => all(s.tasks).filter((t) => t.subjectId === prItem(n).id && t.action === "address_review");
     const count = (n) => db.$client.prepare("select self_repair_count as c from items where id = ?").get(prItem(n).id).c;
     const review = async (n, mode) => { f.reset(n, mode); await route(); return success(); };
-    const validations = () => readFileSync("validations.log", "utf8").trim().split("\n").length;
     const critics = () => f.requests.filter((r) => r.context.selfReview);
-    const labels = (n) => f.prs.find((pr) => pr.number === n).labels.map((label) => label.name);
     const head = (n) => git(resolve("remote.git"), "rev-parse", f.prs.find((pr) => pr.number === n).head.ref);
     const { config: live } = await f.app("config.ts"), configured = live.workflows.address_review.config;
 
@@ -3121,6 +3118,22 @@ fi
     }
     live.workflows.address_review.config = configured;
 
+    await implement(7); await review(207, "grade-C"); await route();
+    f.selfReviews.push("revise", "approve"); f.reset(207, "scratch-file"); await success();
+    const shipped = git(resolve("remote.git"), "ls-tree", "--name-only", head(207));
+    assert.ok(shipped.includes(".gitignore") && !shipped.includes("scratch.log"), "the critic snapshot never stages a file the revise turn later ignores");
+    f.prs.find((pr) => pr.number === 207).state = "closed"; await route();
+  } },
+  repair_escalation: { title: "a self-repair escalates a needed decision with a label instead of looping, charges partial pushed fixes, and later rounds see a repair history that skips failed unpushed runs", configure: [configureValidation], run: async () => {
+    const prItem = (n) => all(s.items).find((i) => i.kind === "pr" && i.payload.number === n);
+    const repairs = (n) => all(s.tasks).filter((t) => t.subjectId === prItem(n).id && t.action === "address_review");
+    const count = (n) => db.$client.prepare("select self_repair_count as c from items where id = ?").get(prItem(n).id).c;
+    const review = async (n, mode) => { f.reset(n, mode); await route(); return success(); };
+    const validations = () => readFileSync("validations.log", "utf8").trim().split("\n").length;
+    const critics = () => f.requests.filter((r) => r.context.selfReview);
+    const labels = (n) => f.prs.find((pr) => pr.number === n).labels.map((label) => label.name);
+    const head = (n) => git(resolve("remote.git"), "rev-parse", f.prs.find((pr) => pr.number === n).head.ref);
+
     await implement(4); await review(204, "grade-C"); await route();
     const checked = validations(), critiqued = critics().length, pushed = head(204); f.reset(204, "decision-no-change");
     const decided = await success();
@@ -3141,12 +3154,6 @@ fi
     assert.equal(count(206), 1, "a partial fix pushed with an escalation charges one cap slot");
     await route(); assert.ok(labels(206).includes("Scrat needs decision"), "the decision label stays while the pushed partial fix is re-reviewed");
     f.prs.find((pr) => pr.number === 206).state = "closed"; await route();
-
-    await implement(7); await review(207, "grade-C"); await route();
-    f.selfReviews.push("revise", "approve"); f.reset(207, "scratch-file"); await success();
-    const shipped = git(resolve("remote.git"), "ls-tree", "--name-only", head(207));
-    assert.ok(shipped.includes(".gitignore") && !shipped.includes("scratch.log"), "the critic snapshot never stages a file the revise turn later ignores");
-    f.prs.find((pr) => pr.number === 207).state = "closed"; await route();
 
     await implement(5); await review(205, "grade-C"); await route(); f.reset(205, "feedback-stuck");
     const failed = await run(); assert.ok(failed.error); assert.equal(failed.publication.publishedCommitSha, undefined);
@@ -6453,7 +6460,7 @@ fi
       if (prevToken === undefined) delete process.env.CODEX_LB_API_KEY; else process.env.CODEX_LB_API_KEY = prevToken;
     }
   } },
-  deterministic_grep: { title: "deterministic rg --json grep keeps full scan recall past generated noise, deduplicates context, clips lines around matches, spills recoverable overflow outside review scope and rejects invalid regexes", configure: [(config) => {
+  deterministic_grep: { title: "deterministic rg --json grep keeps full scan recall past generated noise, deduplicates context, clips lines around matches, spills recoverable overflow outside review scope and rejects invalid regexes", needsRg: true, configure: [(config) => {
     config.tools.grep.inlineBytes = 4096;
   }], run: async () => {
     const { createAgentTools } = await f.app("tools.ts");
@@ -6863,7 +6870,7 @@ fi
       if (prevToken === undefined) delete process.env.CODEX_LB_API_KEY; else process.env.CODEX_LB_API_KEY = prevToken;
     }
   } },
-  codemode: { title: "codemode runs sandboxed JS batching tools, bypasses read dedup inside scripts, enforces workspace confinement, redacts secrets, tracks path receipts, and respects per-action opt-out", configure: [(config) => {
+  codemode: { title: "codemode runs sandboxed JS batching tools, bypasses read dedup inside scripts, enforces workspace confinement, redacts secrets, tracks path receipts, and respects per-action opt-out", needsRg: true, configure: [(config) => {
     config.tools.readDedupMinBytes = 256;
     config.tools.codemode = { review: true, change: false, mode: "on", inlineBudget: 3000, maxWorkers: 2, models: false };
     config.workflows.label_items.enabled = true;
@@ -7308,6 +7315,75 @@ fi
       assert.equal(JSON.parse(cronRun.result.text).status, "no_rfc");
     },
   },
+  workflow_replay_inspect: {
+    title: "workflow inspect reports steps, effects and prompt drift while replay --plan validates options without side effects",
+    configure: [(config) => {
+      config.harness.maxConcurrency = 1;
+      config.workflows["maintainer-sweep"].config = { channel: "C-REPLAY", minLinkedIssues: 3 };
+      process.env.SLACK_BOT_TOKEN = ["xoxb", "1234567890", "fixtureSlackToken"].join("-");
+    }],
+    run: async () => {
+      const { execFile } = await import("node:child_process");
+      const { promisify } = await import("node:util");
+      const execute = promisify(execFile);
+      const cli = (...args) => execute(process.execPath, [resolve("app/src/workflow-cli.ts"), ...args]);
+      const rowsFor = (taskId) => all(s.steps).filter((step) => step.taskId === taskId);
+      const parseInspection = async (...args) => JSON.parse((await cli("inspect", ...args, "--json")).stdout);
+      const proposal = { name: "submit_result", args: { status: "complete", found: true, slug: "replay-retry", title: "RFC: Retry handling",
+        linkedNumbers: [10, 11, 12], proposal: "Use one retry policy for requests to upstream services." } };
+      const approve = { name: "submit_result", args: { status: "complete", approved: true, reason: "Verified all three issues." } };
+      const fail = { name: "submit_result", args: { status: "needs_decision", approved: false, reason: "Need maintainer decision." } };
+      for (const number of proposal.args.linkedNumbers) f.addIssue(number, ["bug"], `Retry failure ${number}`);
+      const task = tasks.enqueueWorkflowRun("maintainer-sweep", { input: { topic: "original", keep: true } });
+      f.script = [proposal, "Proposal submitted.", fail, "Cannot finish critique."];
+      const first = await f.runNextTask(undefined, task.id);
+      assert.match(first.error?.message, /Critique agent did not complete/);
+      assert.match((await cli("replay", first.id, "--from", "critique", "--plan")).stdout, /FROZEN\tgather, propose\nFRESH\tcritique/);
+
+      tasks.retryTask(task.id);
+      f.reset(0, "normal");
+      f.script = [approve, "Critique approved."];
+      const original = await f.runNextTask(undefined, task.id);
+      assert.equal(original.error, null, original.error?.message);
+      assert.equal(original.publication.status, "published");
+      assert.ok(original.headSha);
+      assert.equal(f.written("issue").length, 1);
+      assert.equal(f.slack.calls.filter((call) => call.method === "chat.postMessage" && call.body.channel === "C-REPLAY").length, 1);
+      const earlier = await cli("inspect", first.id, "--json");
+      assert.match(earlier.stderr, /journal reflects run/);
+      assert.equal(JSON.parse(earlier.stdout).latestRunId, original.id);
+      assert.equal(JSON.parse(earlier.stdout).status, "failed");
+
+      const later = new Date(Date.parse(original.finishedAt) + 1000).toISOString();
+      db.update(s.steps).set({ startedAt: later, finishedAt: later }).where(and(eq(s.steps.taskId, task.id), eq(s.steps.name, "gather"))).run();
+      const originalRows = rowsFor(task.id);
+      const baseline = await parseInspection(task.id);
+      assert.equal(baseline.runId, original.id);
+      assert.equal(baseline.triggerKind, "workflow_manual");
+      assert.deepEqual(baseline.steps.map((step) => step.name), ["gather", "propose", "critique"]);
+      assert.equal(baseline.effects.length, 2);
+      assert.ok(baseline.steps.every((step) => step.drift === false && step.durationMs >= 0 && step.outputBytes > 0));
+      assert.deepEqual(JSON.parse((await cli("inspect", task.id, "--step", "propose")).stdout), originalRows.find((step) => step.name === "propose").output);
+      const critiquePath = resolve("app/workflows/maintainer-sweep/CRITIQUE.md");
+      writeFileSync(critiquePath, readFileSync(critiquePath, "utf8") + "\nReplay-specific critique instructions.\n");
+      assert.match((await cli("inspect", original.id)).stdout, /propose\tcompleted\t\d+ms\t\w{8}\t\w{8}\tDRIFT/);
+
+      const counts = () => [all(s.tasks).length, all(s.runs).length, f.requests.length, f.writes.length, f.slack.calls.length];
+      const beforePlan = counts();
+      await assert.rejects(cli("replay", first.id), { stderr: new RegExp(`not the latest run.*replay ${original.id}`) });
+      assert.match((await cli("replay", original.id, "--plan")).stdout, /FROZEN\tgather, propose, critique\nFRESH\t\(none\)/);
+      await assert.rejects(cli("replay", original.id, "--from", "unknown", "--plan"), { stderr: /available: gather, propose, critique/ });
+      await assert.rejects(cli("replay", original.id, "--input", "[]", "--plan"), { stderr: /--input must be a JSON object/ });
+      await assert.rejects(cli("replay", original.id, "--live"), { stderr: /Unknown option '--live'/ });
+      assert.deepEqual(counts(), beforePlan);
+
+      f.script = undefined;
+      const managedTask = f.enqueue(10);
+      const managed = await f.runNextTask(undefined, managedTask.id);
+      assert.ok(managed && !managed.error);
+      await assert.rejects(cli("replay", managed.id, "--plan"), { stderr: /managed-pipeline workflows are not replayable/ });
+    },
+  },
   workflow_replay: {
     title: "workflow replay freezes journaled model calls across prompt edits, pins the checkout and previews effects on a CLI-only task",
     configure: [(config) => {
@@ -7341,52 +7417,22 @@ fi
       const fail = { name: "submit_result", args: { status: "needs_decision", approved: false, reason: "Need maintainer decision." } };
       for (const number of proposal.args.linkedNumbers) f.addIssue(number, ["bug"], `Retry failure ${number}`);
       const task = tasks.enqueueWorkflowRun("maintainer-sweep", { input: { topic: "original", keep: true } });
-      f.script = [proposal, "Proposal submitted.", fail, "Cannot finish critique."];
-      const first = await f.runNextTask(undefined, task.id);
-      assert.match(first.error?.message, /Critique agent did not complete/);
-      assert.match((await cli("replay", first.id, "--from", "critique", "--plan")).stdout, /FROZEN\tgather, propose\nFRESH\tcritique/);
-
-      tasks.retryTask(task.id);
-      f.reset(0, "normal");
-      f.script = [approve, "Critique approved."];
+      f.script = [proposal, "Proposal submitted.", approve, "Critique approved."];
       const original = await f.runNextTask(undefined, task.id);
       assert.equal(original.error, null, original.error?.message);
       assert.equal(original.publication.status, "published");
       assert.ok(original.headSha);
-      assert.equal(f.written("issue").length, 1);
-      assert.equal(f.slack.calls.filter((call) => call.method === "chat.postMessage" && call.body.channel === "C-REPLAY").length, 1);
-      const earlier = await cli("inspect", first.id, "--json");
-      assert.match(earlier.stderr, /journal reflects run/);
-      assert.equal(JSON.parse(earlier.stdout).latestRunId, original.id);
-      assert.equal(JSON.parse(earlier.stdout).status, "failed");
 
       const state = all(s.workflowState);
       assert.ok(state.some((row) => row.workflow === "maintainer-sweep"));
-      const later = new Date(Date.parse(original.finishedAt) + 1000).toISOString();
-      db.update(s.steps).set({ startedAt: later, finishedAt: later }).where(and(eq(s.steps.taskId, task.id), eq(s.steps.name, "gather"))).run();
       const originalRows = rowsFor(task.id);
       const baseline = await parseInspection(task.id);
-      assert.equal(baseline.runId, original.id);
-      assert.equal(baseline.triggerKind, "workflow_manual");
-      assert.deepEqual(baseline.steps.map((step) => step.name), ["gather", "propose", "critique"]);
-      assert.equal(baseline.effects.length, 2);
-      assert.ok(baseline.steps.every((step) => step.drift === false && step.durationMs >= 0 && step.outputBytes > 0));
-      assert.deepEqual(JSON.parse((await cli("inspect", task.id, "--step", "propose")).stdout), originalRows.find((step) => step.name === "propose").output);
       const critiquePath = resolve("app/workflows/maintainer-sweep/CRITIQUE.md");
       writeFileSync(critiquePath, readFileSync(critiquePath, "utf8") + "\nReplay-specific critique instructions.\n");
       changeMain("src/app.ts", "export const value = 101;\n");
       assert.notEqual(git(resolve("remote.git"), "rev-parse", "main"), original.headSha);
-      assert.match((await cli("inspect", original.id)).stdout, /propose\tcompleted\t\d+ms\t\w{8}\t\w{8}\tDRIFT/);
 
-      const counts = () => [all(s.tasks).length, all(s.runs).length, f.requests.length, f.writes.length, f.slack.calls.length];
-      const beforePlan = counts();
-      await assert.rejects(cli("replay", first.id), { stderr: new RegExp(`not the latest run.*replay ${original.id}`) });
-      assert.match((await cli("replay", original.id, "--plan")).stdout, /FROZEN\tgather, propose, critique\nFRESH\t\(none\)/);
-      await assert.rejects(cli("replay", original.id, "--from", "unknown", "--plan"), { stderr: /available: gather, propose, critique/ });
-      await assert.rejects(cli("replay", original.id, "--input", "[]", "--plan"), { stderr: /--input must be a JSON object/ });
-      await assert.rejects(cli("replay", original.id, "--live"), { stderr: /Unknown option '--live'/ });
-      assert.deepEqual(counts(), beforePlan);
-
+      const beforePlan = [all(s.tasks).length, all(s.runs).length, f.requests.length, f.writes.length, f.slack.calls.length];
       const manual = tasks.enqueueWorkflowRun("maintainer-sweep");
       let cliOwner, claimed;
       f.onModel = () => {
@@ -7453,18 +7499,12 @@ fi
       assert.deepEqual(all(s.workflowState), state);
       assert.deepEqual([f.writes.length, f.slack.calls.length], beforePlan.slice(3));
       assert.equal(existsSync(outbound), false, "replay process attempted no GitHub or Slack calls");
-
-      f.script = undefined;
-      const managedTask = f.enqueue(10);
-      const managed = await f.runNextTask(undefined, managedTask.id);
-      assert.ok(managed && !managed.error);
-      await assert.rejects(cli("replay", managed.id, "--plan"), { stderr: /managed-pipeline workflows are not replayable/ });
     },
   },
-  workflow_repo_resolution: {
-    title: "workflow repository configuration validates pinned refs and layers, resolves overlay precedence and reuses an offline checkout",
+  workflow_repo_config: {
+    title: "workflow repository configuration validates pinned refs, layers, keepCheckouts, and unknown fields",
     run: async () => {
-      const { first, source, pointer, checkout, ok, reject, pin, workflow, listed } = workflowRepositoryFixture();
+      const { first, ok, reject, pin, listed } = workflowRepositoryFixture();
       assert.match(ok("sync"), /No workflows.repo configured/);
       assert.equal(listed("review_issue").at(-1), "builtin");
       for (const [repo, field] of [[{ url: " " }, "url"], [{ ref: "main" }, "ref"], [{ layers: [] }, "layers"],
@@ -7475,6 +7515,12 @@ fi
         assert.ok(message.includes(`workflows.repo.${field}`));
         if (field === "unknown") assert.ok(reject("list").includes(message.match(/Invalid scrat\.local\.json: .*/)[0]));
       }
+    },
+  },
+  workflow_repo_resolution: {
+    title: "workflow repository resolves overlay precedence, requires trustLocalScripts, and reuses an offline checkout",
+    run: async () => {
+      const { first, source, pointer, checkout, ok, reject, pin, workflow, listed } = workflowRepositoryFixture();
       pin(first.toUpperCase());
       assert.match(reject("list"), /run "npm run workflow -- sync"/);
       assert.match(ok("sync"), new RegExp(`\\(none\\) -> ${first}.*Restart scrat.service`));
@@ -7495,16 +7541,12 @@ fi
       fs.renameSync(`${source}-offline`, source);
     },
   },
-  workflow_repo_sync: {
-    title: "workflow sync validates candidates before switching current and retains the previous and live daemon checkouts across generations",
+  workflow_repo_sync_rejections: {
+    title: "workflow sync rejects duplicate overrides, stale overrides, and symlinks before switching current",
     run: async () => {
-      const { first, pointer, checkout, ok, reject, pin, workflow, save, client, listed } = workflowRepositoryFixture();
+      const { first, pointer, checkout, ok, reject, pin, workflow, save, client } = workflowRepositoryFixture();
       pin(first);
       ok("sync");
-      const pidFile = resolve("data/serve.pid");
-      const checkoutFile = resolve("data/serve.workflows-checkout");
-      writeFileSync(pidFile, `${process.pid}\n`);
-      writeFileSync(checkoutFile, `${realpathSync(checkout(first))}\n`);
 
       workflow(client, "review_issue", "Missing override", false, "ctx.workflow.name");
       const duplicate = save("Duplicate without override");
@@ -7523,6 +7565,26 @@ fi
       assert.match(reject("sync"), /stale_override\/workflow.yaml: override: true requires a workflow in a lower layer/);
       assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
       rmSync(resolve(client, "stale_override"), { recursive: true });
+
+      workflow(client, "review_issue", "Second client review", true, "ctx.workflow.name");
+      symlinkSync("../../shared/shared_only/SKILL.md", resolve(client, "review_issue", "linked-skill.md"));
+      const linked = save("Symlink inside a bundle");
+      pin(linked);
+      assert.match(reject("sync"), /contains a symlink: .*linked-skill.md/);
+      assert.equal(existsSync(checkout(linked)), false);
+      assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
+    },
+  },
+  workflow_repo_sync: {
+    title: "workflow sync rejects broken and cross-file type errors, switches current atomically, and retains the previous checkout",
+    run: async () => {
+      const { first, pointer, checkout, ok, reject, pin, workflow, save, client, listed } = workflowRepositoryFixture();
+      pin(first);
+      ok("sync");
+      writeFileSync(resolve("data/serve.pid"), `${process.pid}\n`);
+      writeFileSync(resolve("data/serve.workflows-checkout"), `${realpathSync(checkout(first))}\n`);
+
+      workflow(client, "review_issue", "Broken script", true, "ctx.doesNotExist");
       for (const file of ["app/workflows/review_pr/run.ts", resolve(client, "review_issue/run.ts")]) {
         fs.appendFileSync(file, "\ndeclare global { type WorkflowBatchContract = string; }\n");
       }
@@ -7533,14 +7595,9 @@ fi
       assert.match(diagnostics, /Duplicate identifier 'WorkflowBatchContract'/, "sync must retain errors that exist only when scripts are checked together");
       assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
 
+      const reviewPrRun = "app/workflows/review_pr/run.ts";
+      writeFileSync(reviewPrRun, readFileSync(reviewPrRun, "utf8").replace("\ndeclare global { type WorkflowBatchContract = string; }\n", ""));
       workflow(client, "review_issue", "Second client review", true, "ctx.workflow.name");
-      symlinkSync("../../shared/shared_only/SKILL.md", resolve(client, "review_issue", "linked-skill.md"));
-      const linked = save("Symlink inside a bundle");
-      pin(linked);
-      assert.match(reject("sync"), /contains a symlink: .*linked-skill.md/);
-      assert.equal(existsSync(checkout(linked)), false);
-      assert.equal(realpathSync(pointer), realpathSync(checkout(first)));
-      unlinkSync(resolve(client, "review_issue", "linked-skill.md"));
       const second = save("Second valid client layer");
       pin(second);
       assert.match(ok("sync"), new RegExp(`${first} -> ${second}.*Restart scrat.service`));
@@ -7586,8 +7643,8 @@ fi
 
       const script = resolve(client, "review_issue/run.ts");
       writeFileSync(script, readFileSync(script, "utf8") + 'import { writeFileSync } from "node:fs";\nwriteFileSync("validation-started", "");\nawait new Promise((resolve) => setTimeout(resolve, 60_000));\n');
-      pin(save("Hanging validation"), {}, { checkTimeoutSeconds: 5 });
-      assert.match(reject("sync"), /validation timed out after 5s; current was not changed/);
+      pin(save("Hanging validation"), {}, { checkTimeoutSeconds: 2 });
+      assert.match(reject("sync"), /validation timed out after 2s; current was not changed/);
       assert.equal(existsSync("validation-started"), true);
       assert.equal(realpathSync(pointer), realpathSync(checkout(third)));
       assert.equal(existsSync(lock), false);

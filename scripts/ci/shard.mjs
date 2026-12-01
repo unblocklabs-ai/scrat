@@ -29,7 +29,7 @@ assert.deepEqual(bins.flatMap((bin) => bin.keys).toSorted(), inventory.toSorted(
 assert.ok(expected.length > 0, "empty shard");
 const receipt = process.env.SCRAT_TEST_RECEIPT ?? join(process.env.RUNNER_TEMP ?? ".", "scrat-passed.txt");
 if (command === "prepare") {
-  const output = `SCRAT_TEST_SCENARIOS=${JSON.stringify(expected)}\nSCRAT_TEST_RECEIPT=${receipt}\nSCRAT_NEEDS_SANDBOX=${expected.some((key) => scenarios[key].needsSandbox)}\nSCRAT_NEEDS_SYSTEMD=${expected.some((key) => scenarios[key].needsSystemd)}\nSCRAT_NEEDS_DOCKER=${expected.some((key) => scenarios[key].needsDocker)}\n`;
+  const output = `SCRAT_TEST_SCENARIOS=${JSON.stringify(expected)}\nSCRAT_TEST_RECEIPT=${receipt}\nSCRAT_NEEDS_SANDBOX=${expected.some((key) => scenarios[key].needsSandbox)}\nSCRAT_NEEDS_SYSTEMD=${expected.some((key) => scenarios[key].needsSystemd)}\nSCRAT_NEEDS_DOCKER=${expected.some((key) => scenarios[key].needsDocker)}\nSCRAT_NEEDS_RG=${expected.some((key) => scenarios[key].needsRg)}\n`;
   process.stdout.write(output);
   if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, output);
 } else if (command === "verify") {

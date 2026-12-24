@@ -42,7 +42,7 @@ async function checkScripts(scriptPaths: string[], standalone: boolean) {
   if (!scriptPaths.length) return undefined;
   try {
     await executeFile(process.execPath, [compiler,
-      "--noEmit", "--target", "ES2023",
+      "--ignoreConfig", "--noEmit", "--target", "ES2023",
       "--module", standalone ? "Preserve" : "NodeNext",
       "--moduleResolution", standalone ? "Bundler" : "NodeNext",
       "--strict", "--allowImportingTsExtensions", "--resolveJsonModule",

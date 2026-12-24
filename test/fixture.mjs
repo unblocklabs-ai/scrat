@@ -38,7 +38,7 @@ function buildSchema(repository, directory, name) {
 export async function fixture(scenario, spec) {
   const repository = fileURLToPath(new URL("..", import.meta.url));
   const root = mkdtempSync(resolve(tmpdir(), "scrat-integration-"));
-  for (const path of ["src", "workflows", "scrat.config.json", "package.json"]) {
+  for (const path of ["src", "workflows", "scrat.config.json", "package.json", "tsconfig.json"]) {
     if (existsSync(resolve(repository, path))) cpSync(resolve(repository, path), resolve(root, "app", path), { recursive: true });
   }
   symlinkSync(resolve(repository, "node_modules"), resolve(root, "app/node_modules"));

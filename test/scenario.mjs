@@ -1470,6 +1470,10 @@ export const scenarios = {
     assert.notEqual(separate.piSessionFile, implemented.piSessionFile, "Distinct actions on one workspace start fresh Pi sessions");
     const failed = await feedback("incomplete");
     assert.equal(failed.result.outcome, "incomplete");
+    const incompletePrComment = (f.comments.get(202) ?? []).at(-1);
+    assert.match(incompletePrComment?.body ?? "", /could not complete this update; no commit was pushed/);
+    assert.match(incompletePrComment?.body ?? "", new RegExp(`<!-- scrat-incomplete:${failed.taskId} -->$`));
+    assert.doesNotMatch(incompletePrComment?.body ?? "", /<!-- scrat-task:/);
     const copy = failed.piSessionFile.replace(/\.jsonl$/, "-copy.jsonl");
     copyFileSync(failed.piSessionFile, copy);
     db.update(s.runs).set({ piSessionFile: resolve("pruned-release", basename(copy)) }).where(eq(s.runs.id, failed.id)).run();
@@ -1850,14 +1854,27 @@ export const scenarios = {
     assert.equal(f.row(s.tasks, stuck.taskId).status, "failed");
     assert.ok(existsSync(f.row(s.workspaces, stuck.workspaceId).path + "/src/app.ts"));
     const prsBefore = f.prs.length, writesBefore = f.writes.length;
+    const runs = [];
     for (const [i, [mode, least, most]] of [["incomplete", 0, 2], ["needs_decision", 0, 2], ["bare-status", 2, 4]].entries()) {
       f.addIssue(i + 3); f.reset(i + 3, mode); f.enqueue(i + 3, "implement");
       before = f.requests.length; const r = await run(); assert.ok(r.error);
       assert.ok(f.requests.length - before >= least && f.requests.length - before <= most, mode);
       assert.equal(f.row(s.tasks, r.taskId).status, "failed");
       assert.ok(existsSync(f.row(s.workspaces, r.workspaceId).path + "/src/app.ts"));
+      runs.push(r);
     }
-    assert.equal(f.prs.length, prsBefore); assert.equal(f.writes.length, writesBefore);
+    assert.equal(f.prs.length, prsBefore);
+    const incompleteComments = f.comments.get(3) ?? [];
+    assert.equal(incompleteComments.length, 1, "an incomplete implementation posts its blocker summary on the issue");
+    assert.match(incompleteComments[0].body, /could not complete this implementation; no PR was opened/);
+    assert.match(incompleteComments[0].body, new RegExp(`<!-- scrat-incomplete:${runs[0].taskId} -->$`));
+    assert.equal((f.comments.get(4) ?? []).length, 0); assert.equal((f.comments.get(5) ?? []).length, 0);
+    assert.equal(f.writes.length, writesBefore + 1);
+    const retryWrites = f.writes.length;
+    tasks.retryTask(runs[0].taskId); const retriedIncomplete = await run();
+    assert.equal(retriedIncomplete.error.code, "AGENT_INCOMPLETE");
+    assert.equal((f.comments.get(3) ?? []).length, 1, "retrying an incomplete implementation updates in place without duplicating comments");
+    assert.equal(f.writes.length, retryWrites);
     const prompts = () => f.requests.filter((r) => r.request.messages.at(-1).role === "user" && JSON.stringify(r.request.messages.at(-1).content).includes("Your assessment was returned incomplete")).length;
     const publications = () => f.writes.length;
     f.reset(201, "incomplete-once"); tasks.enqueueTask({ subjectId: f.row(s.tasks, first.taskId).subjectId, action: "review_pr", reason: "Continue", input: { source: "github_items", kind: "manual", manual: true } });

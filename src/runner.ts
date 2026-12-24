@@ -2,20 +2,22 @@ import { workflowOf } from "./workflow-registry.ts";
 import { runWorkflow } from "./workflow-runner.ts";
 import { isAdvisory, toWorkflowSpec, type WorkflowPipelineSpec } from "./workflows.ts";
 import { refreshChangePublication } from "./change-publication.ts";
+import { findBotMarkedComment, upsertComment } from "./comments.ts";
 import { config, getRepositoryPath } from "./config.ts";
 import { branchConflictCode, CompetingImplementation, ImplementationContextChanged, ImplementationEnded, SupersededError, WorkflowPushRejected } from "./errors.ts";
 import { removeRunDatabase } from "./databases.ts";
 import { GitHubRepository } from "./github.ts";
 import { freshness, savedEvaluation } from "./freshness.ts";
 import { bestEffort, startOperation } from "./logging.ts";
+import { incompleteMarker, withMarker } from "./markers.ts";
 import { observe } from "./observation.ts";
 import { currentPrReview } from "./pr-assessment.ts";
 import { reconcilePrReview, settleObsoleteClose } from "./pr-review-publication.ts";
 import { getRun, latestCompletedRun } from "./run-history.ts";
-import { botSlug } from "./identity.ts";
+import { botName, botSlug } from "./identity.ts";
 import { labelName } from "./labels.ts";
 import { publishRun } from "./publication.ts";
-import { InterruptedError } from "./results.ts";
+import { agentIncompleteCode, InterruptedError } from "./results.ts";
 import { recordEvent } from "./events.ts";
 import { assertCurrentImplementation, claimTask, contextRequeuesOf, deferImplementation, finishRun, interruptRun, requeueImplementation, retryTransientFailure } from "./tasks.ts";
 import { isManual, parseTriggerInput, type TriggerInput } from "./triggers.ts";
@@ -168,6 +170,25 @@ async function executeManagedPipeline(
   return { published: true };
 }
 
+async function publishIncompleteComment(
+  github: GitHubRepository,
+  item: NonNullable<Ctx["item"]>,
+  task: Ctx["task"],
+  run: Run,
+  references: Ctx["references"],
+) {
+  const explanation = run.result?.text.trim();
+  if (!explanation) return;
+  const context = await github.fetchItemContext(item.kind, item.payload.number);
+  if (context.item.state !== "open") return;
+  const marker = incompleteMarker(task.id);
+  const existing = findBotMarkedComment(observe(context).own, marker);
+  const headline = item.kind === "issue"
+    ? `${botName} could not complete this implementation; no PR was opened.`
+    : `${botName} could not complete this update; no commit was pushed.`;
+  await upsertComment(github, item.payload.number, existing, withMarker(`${headline}\n\n${explanation}`, marker), references);
+}
+
 const heapUsed = () => Math.round(process.memoryUsage().heapUsed / 1048576);
 
 type ActiveRun = {
@@ -272,6 +293,12 @@ export async function runNextTask(stop?: AbortSignal, taskId?: string) {
     }
     const failed = finishRun(run.id, { status: "failed", error });
     operation.fail(error, { heapUsedMb: heapUsed() });
+    const dryRun = trigger.kind === "workflow_manual" && Boolean(trigger.dryRun);
+    if (!dryRun && workflow.mode === "change" && (item?.kind === "issue" || item?.kind === "pr")
+      && failed.error?.code === agentIncompleteCode && failed.result?.outcome === "incomplete" && failed.result.text.trim()) {
+      await bestEffort(operation.log, "github.incomplete_comment_pending", references,
+        () => publishIncompleteComment(new GitHubRepository(subject.repository), item, task, failed, references));
+    }
     const publishesPrAssessment = workflow.on.event?.kind === "item_changed" && workflow.on.event.item === "pr" && !isAdvisory(workflow);
     if (item?.kind === "pr" && publishesPrAssessment && failed.stage !== "publishing" && failed.error?.code !== branchConflictCode) {
       await bestEffort(operation.log, "github.review_reconciliation_pending", references,

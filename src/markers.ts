@@ -6,6 +6,8 @@ export const storefrontMarker = "<!-- scrat-storefront -->";
 export const obsoleteCloseMarker = (pullNumber: number) => `<!-- scrat-obsolete-pr:${pullNumber} -->`;
 const taskMarkerParts = ["<!-- scrat-task:", " -->"] as const;
 export const taskMarker = (taskId: string) => `${taskMarkerParts[0]}${taskId}${taskMarkerParts[1]}`;
+const incompleteMarkerParts = ["<!-- scrat-incomplete:", " -->"] as const;
+export const incompleteMarker = (taskId: string) => `${incompleteMarkerParts[0]}${taskId}${incompleteMarkerParts[1]}`;
 const issuePrefix = "issue:";
 
 export const fingerprintPattern = /^[A-Za-z0-9._:-]{1,128}$/;

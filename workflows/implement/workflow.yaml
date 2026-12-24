@@ -14,7 +14,7 @@ defaults:
   thinkingLevel: high
   tools: [read, grep, find, ls, bash, edit, write]
 permissions:
-  github: [read, push, pull_request, label]
+  github: [read, comment, push, pull_request, label]
   workspace: [read, write]
 config:
   failedLabel: Scrat failed
